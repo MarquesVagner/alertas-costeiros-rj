@@ -142,17 +142,17 @@ prob_calor = float(m_calor.predict_proba(X_calor)[0, 1])
 
 st.subheader(f"Painel de Alertas — Referência: {data_ref}")
 
-# --- 3 CARTÕES DE ALERTA (SEM CORTE DE TEXTO) ---
+# --- 3 CARTÕES DE ALERTA (SEM CORTE DE TEXTO E COM TEXTO CLARO) ---
 c1, c2, c3 = st.columns(3)
 
 def exibir_cartao(col, titulo, prob, limiar):
     ativo = prob >= limiar
     if ativo:
         status_html = "<span style='color:#c0392b; font-weight:700;'>🔴 ALERTA ATIVO</span>"
+        delta_txt = f"{(prob - limiar)*100:+.1f} p.p. acima do limite ({limiar:.0%})"
     else:
         status_html = "<span style='color:#1e8449; font-weight:700;'>🟢 NORMAL</span>"
-
-    delta_txt = f"{(prob - limiar)*100:+.1f} p.p. vs limiar ({limiar:.0%})"
+        delta_txt = f"{(prob - limiar)*100:+.1f} p.p. abaixo do limite ({limiar:.0%})"
 
     col.markdown(
         f"<div style='font-size:15px; font-weight:600; margin-bottom:2px;'>{titulo}</div>"
