@@ -61,7 +61,6 @@ def avaliar_cenario_dominante(p_imed, p_sem, p_calor):
     alerta_sem = p_sem >= LIMIAR_CHUVA_SEM
     alerta_calor = p_calor >= LIMIAR_CALOR
 
-    # 1) Chuva imediata ativa tende a ocorrer primeiro e mitigar o calor
     if alerta_imed and alerta_calor:
         return (
             "warning",
@@ -105,6 +104,75 @@ def avaliar_cenario_dominante(p_imed, p_sem, p_calor):
         )
 
 # ==============================================================================
+# COMUNICAÇÃO PÚBLICA: JANELA DE DATAS E AÇÕES PREVENTIVAS
+# ==============================================================================
+def exibir_orientacoes_populacao(data_base, p_imed, p_sem, p_calor):
+    alerta_imed = p_imed >= LIMIAR_CHUVA_IMED
+    alerta_sem = p_sem >= LIMIAR_CHUVA_SEM
+    alerta_calor = p_calor >= LIMIAR_CALOR
+
+    st.subheader("📢 Orientação à População e Ações Preventivas")
+
+    if not (alerta_imed or alerta_sem or alerta_calor):
+        st.success(
+            "**Sem alertas ativos no momento.**  \n"
+            "As condições observadas não indicam risco elevado de chuvas extremas ou calor saturado "
+            "para as próximas janelas. Mantenha o acompanhamento regular das atualizações."
+        )
+        return
+
+    # --- ALERTA DE CHUVA EXTREMA ---
+    if alerta_imed or alerta_sem:
+        janelas_chuva = []
+        if alerta_imed:
+            ini = (data_base + pd.Timedelta(days=1)).strftime("%d/%m/%Y")
+            fim = (data_base + pd.Timedelta(days=3)).strftime("%d/%m/%Y")
+            janelas_chuva.append(f"**{ini} a {fim}** (curto prazo, {p_imed*100:.1f}%)")
+        if alerta_sem:
+            ini = (data_base + pd.Timedelta(days=4)).strftime("%d/%m/%Y")
+            fim = (data_base + pd.Timedelta(days=6)).strftime("%d/%m/%Y")
+            janelas_chuva.append(f"**{ini} a {fim}** (médio prazo, {p_sem*100:.1f}%)")
+
+        texto_janelas_chuva = " e ".join(janelas_chuva)
+
+        with st.container(border=True):
+            st.markdown(f"### 🌧️ Atenção para Chuvas Extremas")
+            st.markdown(f"**Período esperado do evento:** {texto_janelas_chuva}")
+            st.markdown(
+                """
+                **Ações preventivas recomendadas:**
+                * **Limpeza e drenagem:** Realizar limpeza e vistoria de bueiros, ralos, calhas e galerias de drenagem; evitar o descarte de lixo em vias públicas e encostas.
+                * **Segurança em encostas e áreas de risco:** Moradores de áreas sujeitas a deslizamentos ou alagamentos devem observar sinais de risco (rachaduras em paredes, postes/árvores inclinadas, água barrenta descendo o morro) e acionar a Defesa Civil (199).
+                * **Mobilidade e trânsito:** Evitar atravessar ruas alagadas a pé ou de carro e redobrar a atenção em vias sujeitas a enxurradas.
+                * **Acompanhamento oficial:** Ficar atento aos avisos e sirenes da Defesa Civil e do Alerta Rio.
+                """
+            )
+
+    # --- ALERTA DE CALOR SATURADO ---
+    if alerta_calor:
+        ini_c = (data_base + pd.Timedelta(days=11)).strftime("%d/%m/%Y")
+        fim_c = (data_base + pd.Timedelta(days=20)).strftime("%d/%m/%Y")
+
+        with st.container(border=True):
+            st.markdown(f"### 🌡️ Atenção para Calor Extremo (Abafado / Saturado)")
+            st.markdown(f"**Período esperado do evento:** **{ini_c} a {fim_c}** (médio a longo prazo, {p_calor*100:.1f}%)")
+            st.markdown(
+                """
+                **Ações preventivas recomendadas:**
+                * **Saúde e serviços públicos:** Alerta preventivo a postos de saúde, hospitais e equipes de atenção básica para possível aumento de casos de desidratação, exaustão térmica e agravamento de doenças cardiovasculares ou respiratórias.
+                * **Atividades ao ar livre:** Evitar exercícios físicos intensos e exposição prolongada ao sol nos horários mais quentes (entre 10h e 16h); usar roupas leves, protetor solar e buscar sombra/ambientes ventilados.
+                * **Hidratação contínua:** Ingerir água com frequência, mesmo sem sentir sede, e dar atenção redobrada a **idosos, crianças, gestantes e trabalhadores externos**.
+                * **Cuidado com animais:** Garantir água fresca e local sombreado para pets; evitar passeios com o asfalto quente.
+                """
+            )
+
+    st.caption(
+        "ℹ️ *Aviso: Ferramenta experimental de pesquisa acadêmica (UFRJ). As datas acima indicam a janela "
+        "estatística de maior probabilidade com base nas condições de hoje. Em situações de emergência, siga "
+        "sempre as orientações oficiais da Defesa Civil (199) e do Corpo de Bombeiros (193).*"
+    )
+
+# ==============================================================================
 # INTERFACE PRINCIPAL
 # ==============================================================================
 st.title("🌊 Monitoramento Costeiro e Alertas de Extremos — RJ")
@@ -131,7 +199,8 @@ except Exception as e:
 
 # Última observação válida (hoje)
 hoje = df_feat.iloc[[-1]]
-data_ref = hoje["data"].iloc[0].strftime("%d/%m/%Y")
+data_base = hoje["data"].iloc[0]
+data_ref = data_base.strftime("%d/%m/%Y")
 
 X_chuva = hoje[FEATURES_CHUVA].fillna(0)
 X_calor = hoje[FEATURES_CALOR].fillna(0)
@@ -180,6 +249,11 @@ elif tipo_box == "error":
     st.error(texto_diag, icon="🚨")
 else:
     st.success(texto_diag, icon="✅")
+
+st.markdown("---")
+
+# --- ORIENTAÇÃO À POPULAÇÃO (NOVO BLOCO COM DATAS REAIS E AÇÕES) ---
+exibir_orientacoes_populacao(data_base, prob_imed, prob_sem, prob_calor)
 
 st.markdown("---")
 
