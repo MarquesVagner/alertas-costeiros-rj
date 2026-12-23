@@ -4,6 +4,8 @@ import pandas as pd
 import streamlit as st
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+import numpy as np
+from modelo_1d import estimar_forcantes_futuras, simular_coluna_1d_serie
 
 # Importa o pipeline já validado em tempo real
 from coleta_rj4_operacional import (
@@ -325,3 +327,93 @@ with st.expander("Ver tabela completa dos últimos 10 dias"):
         }),
         use_container_width=True,
     )
+# ==============================================================================
+# MODELO CONCEITUAL 1D — PROJEÇÃO FÍSICA EM TEMPO REAL
+# ==============================================================================
+
+st.markdown("---")
+st.subheader("🧪 Modelo Conceitual 1D — Projeção Física em Tempo Real")
+st.caption(
+    "Simulação horária de coluna única forçada pela tendência linear recente "
+    "de TSM, Pressão Atmosférica e VPD mar-ar coletados pela boia RJ-4 e Open-Meteo."
+)
+
+# Controles interativos na própria seção
+ctrl1, ctrl2 = st.columns(2)
+with ctrl1:
+    n_tend = st.slider(
+        "Dias recentes para calcular a tendência",
+        min_value=2, max_value=10, value=4,
+    )
+with ctrl2:
+    n_fut = st.slider(
+        "Dias futuros a simular",
+        min_value=1, max_value=5, value=3,
+    )
+
+colunas_1d = ["data", "tsm", "pressao", "vpd_mar_ar"]
+if all(c in df_feat.columns for c in colunas_1d) and len(df_feat) >= n_tend:
+    df_futuro = estimar_forcantes_futuras(
+        df_feat[colunas_1d].dropna(),
+        n_dias_tendencia=n_tend,
+        n_dias_futuro=n_fut,
+    )
+    sim_fut = simular_coluna_1d_serie(df_futuro)
+
+    # Métricas rápidas
+    k1, k2, k3 = st.columns(3)
+    k1.metric("THI Máximo Projetado", f"{sim_fut['THI'].max():.1f}", f"Limiar crítico: {LIMIAR_THI:.0f}")
+    k2.metric("Chuva Acumulada Projetada", f"{sim_fut['chuva_acum_mm'].iloc[-1]:.2f} mm")
+    k3.metric("TSM Média Projetada", f"{df_futuro['tsm'].mean():.2f} °C")
+
+    # Gráfico com todas as horas no eixo X e data da simulação
+    fig_1d, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(12, 7.2), sharex=True)
+
+    ax1.plot(sim_fut["hora"], sim_fut["tsm_forcante"], color="#2980b9", lw=2, label="TSM projetada (tendência)")
+    ax1.set_ylabel("TSM (°C)")
+    ax1.legend(loc="upper right", frameon=True)
+    ax1.grid(alpha=0.25)
+
+    ax2.plot(sim_fut["hora"], sim_fut["THI"], color="#d35400", lw=2, label="THI simulado")
+    ax2.axhline(LIMIAR_THI, color="#c0392b", ls=":", lw=1.4, label=f"Limiar crítico ({LIMIAR_THI:.0f})")
+    ax2.set_ylabel("THI")
+    ax2.legend(loc="upper right", frameon=True)
+    ax2.grid(alpha=0.25)
+
+    ax3.plot(sim_fut["hora"], sim_fut["chuva_acum_mm"], color="#1f618d", lw=2, label="Chuva acumulada (mm)")
+    ax3.set_ylabel("Chuva acum. (mm)")
+    ax3.legend(loc="upper left", frameon=True)
+    ax3.grid(alpha=0.25)
+
+    total_horas = int(n_fut * 24)
+    passo_tick = 1 if n_fut <= 2 else 2
+    ticks_horas = np.arange(0, total_horas, passo_tick)
+    ax3.set_xticks(ticks_horas)
+    ax3.set_xticklabels([f"{h % 24:02d}h" for h in ticks_horas], rotation=90, fontsize=7)
+
+    if n_fut == 1:
+        titulo_x = f"Hora do dia — Data da simulação: {df_futuro['data'].iloc[0]}"
+    else:
+        titulo_x = f"Horas do dia — Período da simulação: {df_futuro['data'].iloc[0]} a {df_futuro['data'].iloc[-1]}"
+    ax3.set_xlabel(titulo_x, fontsize=10, fontweight="bold")
+
+    for ax in (ax1, ax2, ax3):
+        for h_div in range(24, total_horas, 24):
+            ax.axvline(h_div, color="gray", ls=":", alpha=0.6)
+
+    ax3.set_xlim(0, total_horas - 1)
+    fig_1d.tight_layout()
+    st.pyplot(fig_1d)
+    plt.close(fig_1d)
+
+    with st.expander("Ver tabela das forçantes projetadas (TSM, Pressão e VPD)"):
+        st.dataframe(
+            df_futuro.style.format({
+                "tsm": "{:.2f}",
+                "pressao": "{:.1f}",
+                "vpd_mar_ar": "{:.2f}",
+            }),
+            use_container_width=True,
+        )
+else:
+    st.warning("Dados insuficientes ou colunas ausentes em `df_feat` para rodar o modelo 1D.")
