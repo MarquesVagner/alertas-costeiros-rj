@@ -343,12 +343,12 @@ ctrl1, ctrl2 = st.columns(2)
 with ctrl1:
     n_tend = st.slider(
         "Dias recentes para calcular a tendência",
-        min_value=2, max_value=10, value=4,
+        min_value=2, max_value=10, value=8,
     )
 with ctrl2:
     n_fut = st.slider(
         "Dias futuros a simular",
-        min_value=1, max_value=5, value=3,
+        min_value=1, max_value=5, value=1,
     )
 
 colunas_1d = ["data", "tsm", "pressao", "vpd_mar_ar"]
