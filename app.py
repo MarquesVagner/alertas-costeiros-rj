@@ -25,7 +25,6 @@ st.set_page_config(
 PASTA_PROJETO = os.path.dirname(os.path.abspath(__file__))
 ARQUIVO_HISTORICO_ALARMES = os.path.join(PASTA_PROJETO, "historico_alarmes_tsm.csv")
 LIMIAR_THI = 83.0
-LIMIAR_ANOM_TSM = 0.0  # > 0 °C arma o alarme; <= 0 °C desarma o pulso
 
 # ==============================================================================
 # CARREGAMENTO DE DADOS (COM CACHE)
@@ -44,21 +43,24 @@ def obter_thi_espacial():
 # ==============================================================================
 # LÓGICA DE ALARMES E REGISTRO EM PLANILHA (CSV)
 # ==============================================================================
-def listar_todos_episodios(df, limiar=0.0):
+def listar_todos_episodios(df):
     """
-    Identifica todos os pulsos positivos de TSM presentes na série coletada.
+    Dispara o alarme quando TSM observada > Climatologia (tsm > tsm_clim)
+    e desarma quando TSM observada <= Climatologia (tsm <= tsm_clim).
     Retorna:
       - todos_episodios: lista completa (para salvar no histórico)
       - episodios_ativos: apenas os que ainda têm janela D+1 a D+20 aberta
-      - boia_quente_hoje, data_atual, anom_atual
+      - boia_acima_clim_hoje, data_atual, anom_atual
     """
-    df_ord = df.sort_values("data").dropna(subset=["tsm_anom"]).reset_index(drop=True)
+    df_ord = df.sort_values("data").dropna(subset=["tsm", "tsm_clim"]).reset_index(drop=True)
     if df_ord.empty:
         return [], [], False, None, 0.0
 
     data_atual = df_ord["data"].iloc[-1]
-    anom_atual = float(df_ord["tsm_anom"].iloc[-1])
-    boia_quente_hoje = anom_atual > limiar
+    tsm_atual = float(df_ord["tsm"].iloc[-1])
+    clim_atual = float(df_ord["tsm_clim"].iloc[-1])
+    anom_atual = tsm_atual - clim_atual
+    boia_acima_clim_hoje = tsm_atual > clim_atual
 
     todos_episodios = []
     em_pulso = False
@@ -66,16 +68,19 @@ def listar_todos_episodios(df, limiar=0.0):
     anom_max = -999.0
 
     for _, row in df_ord.iterrows():
-        val = float(row["tsm_anom"])
+        tsm_val = float(row["tsm"])
+        clim_val = float(row["tsm_clim"])
+        anom_val = tsm_val - clim_val
         dt = row["data"]
-        if val > limiar and not em_pulso:
+
+        if tsm_val > clim_val and not em_pulso:
             em_pulso = True
             dt_ini = dt
-            anom_max = val
-        elif val > limiar and em_pulso:
-            if val > anom_max:
-                anom_max = val
-        elif val <= limiar and em_pulso:
+            anom_max = anom_val
+        elif tsm_val > clim_val and em_pulso:
+            if anom_val > anom_max:
+                anom_max = anom_val
+        elif tsm_val <= clim_val and em_pulso:
             em_pulso = False
             dt_fim = dt - pd.Timedelta(days=1)
             todos_episodios.append({
@@ -99,7 +104,7 @@ def listar_todos_episodios(df, limiar=0.0):
 
     todos_episodios.sort(key=lambda e: e["inicio"], reverse=True)
     episodios_ativos.sort(key=lambda e: e["inicio"], reverse=True)
-    return todos_episodios, episodios_ativos, boia_quente_hoje, data_atual, anom_atual
+    return todos_episodios, episodios_ativos, boia_acima_clim_hoje, data_atual, anom_atual
 
 
 def registrar_e_carregar_alarmes(todos_episodios, data_atual):
@@ -140,10 +145,8 @@ def registrar_e_carregar_alarmes(todos_episodios, data_atual):
         df_total = df_novos.copy()
 
     if not df_total.empty:
-        # Ordena cronologicamente da data mais recente para a mais antiga
         df_total["_ordem"] = pd.to_datetime(df_total["data_inicio"], format="%d/%m/%Y", errors="coerce")
         df_total = df_total.sort_values("_ordem", ascending=False).drop(columns=["_ordem"]).reset_index(drop=True)
-        # Persiste no disco (padrão brasileiro para Excel)
         df_total.to_csv(ARQUIVO_HISTORICO_ALARMES, index=False, sep=";", decimal=",", encoding="utf-8-sig")
 
     return df_total
@@ -193,8 +196,8 @@ with st.sidebar:
         st.rerun()
     st.markdown("---")
     st.markdown("**Critérios do painel:**")
-    st.markdown(f"- Disparo do alarme: `Anomalia de TSM > {LIMIAR_ANOM_TSM:.1f} °C`")
-    st.markdown("- Desarme do pulso: `Anomalia de TSM ≤ 0,0 °C`")
+    st.markdown("- Disparo do alarme: `TSM observada > Climatologia`")
+    st.markdown("- Desarme do pulso: `TSM observada ≤ Climatologia`")
     st.markdown(f"- Limiar crítico de THI: `{LIMIAR_THI:.0f}`")
 
 try:
@@ -216,9 +219,7 @@ else:
     pressao_tend_24h = 0.0
 
 # Diagnóstico e registro automático dos alarmes em planilha
-todos_episodios, episodios_ativos, boia_quente_hoje, data_atual_anom, anom_atual = listar_todos_episodios(
-    df_feat, limiar=LIMIAR_ANOM_TSM
-)
+todos_episodios, episodios_ativos, boia_quente_hoje, data_atual_anom, anom_atual = listar_todos_episodios(df_feat)
 df_hist_alarmes = registrar_e_carregar_alarmes(todos_episodios, data_atual_anom)
 
 # ==============================================================================
@@ -230,19 +231,20 @@ if boia_quente_hoje and episodios_ativos:
     ep_atual = episodios_ativos[0]
     dias_ativos = int((data_atual_anom - ep_atual["inicio"]).days) + 1
     st.error(
-        f"**🔴 ALARME ATIVO — Anomalia Positiva de TSM na Boia RJ-4**  \n"
+        f"**🔴 ALARME ATIVO — TSM Acima da Climatologia na Boia RJ-4**  \n"
         f"- **Início do pulso atual:** `{ep_atual['inicio'].strftime('%d/%m/%Y')}`  \n"
         f"- **Duração atual:** `{dias_ativos} dia(s)` consecutivo(s)  \n"
-        f"- **Anomalia de hoje:** `{anom_atual:+.2f} °C`  \n"
-        f"- *O pulso atual permanecerá armado até a anomalia retornar a ≤ 0,0 °C.*",
+        f"- **TSM / Climatologia hoje:** `{hoje['tsm'].iloc[0]:.2f} °C` vs. `{hoje['tsm_clim'].iloc[0]:.2f} °C` (`{anom_atual:+.2f} °C`)  \n"
+        f"- *O pulso atual permanecerá armado até a TSM observada retornar a valor igual ou abaixo da climatologia.*",
         icon="🚨",
     )
     st.markdown(f"#### 📅 Janelas do Pulso Atual (início em {ep_atual['inicio'].strftime('%d/%m/%Y')})")
     exibir_janelas_episodio(ep_atual["inicio"], data_atual_anom)
 else:
     st.success(
-        f"**🟢 BOIA DESARMADA HOJE — Sem Anomalia Positiva de TSM em {data_ref}**  \n"
-        f"A anomalia de TSM registrada hoje é de **`{anom_atual:+.2f} °C`** (abaixo ou igual a `0,0 °C`).",
+        f"**🟢 BOIA DESARMADA HOJE — TSM Igual ou Abaixo da Climatologia em {data_ref}**  \n"
+        f"A TSM observada hoje está igual ou abaixo da climatologia "
+        f"(`{hoje['tsm'].iloc[0]:.2f} °C` vs. `{hoje['tsm_clim'].iloc[0]:.2f} °C`, anomalia `{anom_atual:+.2f} °C`).",
         icon="✅",
     )
 
@@ -276,7 +278,7 @@ with st.expander("📋 Histórico completo de alarmes salvos (exportar CSV para 
             mime="text/csv",
         )
     else:
-        st.info("Nenhum episódio de anomalia positiva de TSM registrado até o momento.")
+        st.info("Nenhum episódio de TSM acima da climatologia registrado até o momento.")
 
 st.markdown("---")
 
@@ -300,13 +302,13 @@ ax1.plot(df_feat["data"], df_feat["tsm"], color="#2980b9", linewidth=2.0, label=
 ax1.plot(df_feat["data"], df_feat["tsm_clim"], color="#7f8c8d", linestyle="--", linewidth=1.4, label="Climatologia 31d")
 ax1.fill_between(
     df_feat["data"], df_feat["tsm_clim"], df_feat["tsm"],
-    where=(df_feat["tsm"] >= df_feat["tsm_clim"]),
-    color="#e74c3c", alpha=0.25, label="Anomalia positiva"
+    where=(df_feat["tsm"] > df_feat["tsm_clim"]),
+    color="#e74c3c", alpha=0.25, label="Acima da climatologia"
 )
 ax1.fill_between(
     df_feat["data"], df_feat["tsm_clim"], df_feat["tsm"],
-    where=(df_feat["tsm"] < df_feat["tsm_clim"]),
-    color="#3498db", alpha=0.25, label="Anomalia negativa"
+    where=(df_feat["tsm"] <= df_feat["tsm_clim"]),
+    color="#3498db", alpha=0.25, label="Igual/abaixo da climatologia"
 )
 
 # Marca no gráfico o início de todos os pulsos com janelas ainda ativas
