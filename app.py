@@ -1,5 +1,4 @@
 import os
-import joblib
 import pandas as pd
 import streamlit as st
 import matplotlib.pyplot as plt
@@ -17,38 +16,20 @@ from coleta_rj4_operacional import (
 )
 
 # ==============================================================================
-# CONFIGURAÇÕES E CONSTANTES DOS MODELOS
+# CONFIGURAÇÕES E CONSTANTES
 # ==============================================================================
 st.set_page_config(
-    page_title="Monitoramento Costeiro RJ — Alertas em Tempo Real",
+    page_title="Monitoramento Costeiro RJ — Tempo Real",
     page_icon="🌊",
     layout="wide",
 )
 
 PASTA_PROJETO = os.path.dirname(os.path.abspath(__file__))
-
-FEATURES_CHUVA = [
-    "tsm_anom", "tsm_anom_lag3_mean", "tsm_anom_lag6_mean", "tsm_tend_3d",
-    "vpd_mar_ar", "dt_mar_ar", "td", "thi", "t_menos_td",
-    "t_tend_24h", "td_tend_24h", "ur_tend_24h", "doy_sin", "doy_cos",
-]
-FEATURES_CALOR = FEATURES_CHUVA + ["tsm_anom_lag14_mean", "tsm_anom_lag21_mean"]
-
-LIMIAR_CHUVA_IMED = 0.50   # D+1 a D+3
-LIMIAR_CHUVA_SEM = 0.50    # D+4 a D+6
-LIMIAR_CALOR = 0.60        # D+11 a D+20
 LIMIAR_THI = 83.0
 
 # ==============================================================================
-# CARREGAMENTO DE MODELOS E DADOS (COM CACHE)
+# CARREGAMENTO DE DADOS (COM CACHE)
 # ==============================================================================
-@st.cache_resource
-def carregar_modelos():
-    m_chuva_imed = joblib.load(os.path.join(PASTA_PROJETO, "modelo_chuva_d1_d3.joblib"))
-    m_chuva_sem = joblib.load(os.path.join(PASTA_PROJETO, "modelo_chuva_d4_d6.joblib"))
-    m_calor = joblib.load(os.path.join(PASTA_PROJETO, "modelo_calor_d11_d20.joblib"))
-    return m_chuva_imed, m_chuva_sem, m_calor
-
 @st.cache_data(ttl=1800)  # Atualiza automaticamente a cada 30 minutos
 def obter_dados_atualizados():
     df_rj4 = coletar_rj4(dias=30)
@@ -61,130 +42,11 @@ def obter_thi_espacial():
     return coletar_thi_rmrj()
 
 # ==============================================================================
-# LÓGICA FÍSICA DE PRIORIDADE / HIERARQUIA ENTRE EVENTOS
-# ==============================================================================
-def avaliar_cenario_dominante(p_imed, p_sem, p_calor):
-    alerta_imed = p_imed >= LIMIAR_CHUVA_IMED
-    alerta_sem = p_sem >= LIMIAR_CHUVA_SEM
-    alerta_calor = p_calor >= LIMIAR_CALOR
-
-    if alerta_imed and alerta_calor:
-        return (
-            "warning",
-            f"**Cenário mais provável (hierarquia física): Chuva Extrema Imediata (D+1 a D+3 — {p_imed*100:.1f}%)**  \n"
-            f"Embora o modelo de **Calor Saturado (D+11 a D+20)** também esteja ativo ({p_calor*100:.1f}%), "
-            f"a ocorrência prévia de chuva tende a **aliviar/mitigar o estresse térmico** no curto prazo ao "
-            f"consumir energia atmosférica e resfriar a superfície. O risco de calor saturado deve ser "
-            f"**reavaliado após o episódio de precipitação**."
-        )
-    elif alerta_imed:
-        return (
-            "error",
-            f"**Cenário mais provável: Chuva Extrema Imediata (D+1 a D+3 — {p_imed*100:.1f}%)**  \n"
-            f"Sinal convectivo/pré-condicionamento imediato dominante. Baixo risco simultâneo de calor saturado persistente."
-        )
-    elif alerta_sem and alerta_calor:
-        return (
-            "warning",
-            f"**Cenário mais provável: Chuva Extrema Semanal (D+4 a D+6 — {p_sem*100:.1f}%) precedendo Calor Saturado**  \n"
-            f"A precipitação prevista para o médio prazo tende a **interromper temporariamente** a escalada térmica "
-            f"({p_calor*100:.1f}% para D+11 a D+20). Caso a chuva não se confirme, o cenário favorece a consolidação do calor saturado."
-        )
-    elif alerta_sem:
-        return (
-            "warning",
-            f"**Cenário mais provável: Chuva Extrema Semanal (D+4 a D+6 — {p_sem*100:.1f}%)**  \n"
-            f"Pré-condicionamento semanal ativo em evolução. Monitorar transição para a janela imediata (D+1 a D+3)."
-        )
-    elif alerta_calor:
-        return (
-            "error",
-            f"**Cenário mais provável: Calor Saturado (D+11 a D+20 — {p_calor*100:.1f}%)**  \n"
-            f"Sem alerta de chuva nas janelas de curto e médio prazo para mitigar o aquecimento, "
-            f"o ambiente favorece **recarga evaporativa contínua** e desconforto térmico crítico."
-        )
-    else:
-        return (
-            "success",
-            "**Cenário atual: Normalidade / Baixo risco de extremos**  \n"
-            "Nenhuma das janelas operacionais ultrapassou o limiar de alerta no momento."
-        )
-
-# ==============================================================================
-# COMUNICAÇÃO PÚBLICA: JANELA DE DATAS E AÇÕES PREVENTIVAS
-# ==============================================================================
-def exibir_orientacoes_populacao(data_base, p_imed, p_sem, p_calor):
-    alerta_imed = p_imed >= LIMIAR_CHUVA_IMED
-    alerta_sem = p_sem >= LIMIAR_CHUVA_SEM
-    alerta_calor = p_calor >= LIMIAR_CALOR
-
-    st.subheader("📢 Orientação à População e Ações Preventivas")
-
-    if not (alerta_imed or alerta_sem or alerta_calor):
-        st.success(
-            "**Sem alertas ativos no momento.**  \n"
-            "As condições observadas não indicam risco elevado de chuvas extremas ou calor saturado "
-            "para as próximas janelas. Mantenha o acompanhamento regular das atualizações."
-        )
-        return
-
-    # --- ALERTA DE CHUVA EXTREMA ---
-    if alerta_imed or alerta_sem:
-        janelas_chuva = []
-        if alerta_imed:
-            ini = (data_base + pd.Timedelta(days=1)).strftime("%d/%m/%Y")
-            fim = (data_base + pd.Timedelta(days=3)).strftime("%d/%m/%Y")
-            janelas_chuva.append(f"**{ini} a {fim}** (curto prazo, {p_imed*100:.1f}%)")
-        if alerta_sem:
-            ini = (data_base + pd.Timedelta(days=4)).strftime("%d/%m/%Y")
-            fim = (data_base + pd.Timedelta(days=6)).strftime("%d/%m/%Y")
-            janelas_chuva.append(f"**{ini} a {fim}** (médio prazo, {p_sem*100:.1f}%)")
-
-        texto_janelas_chuva = " e ".join(janelas_chuva)
-
-        with st.container(border=True):
-            st.markdown(f"### 🌧️ Atenção para Chuvas Extremas")
-            st.markdown(f"**Período esperado do evento:** {texto_janelas_chuva}")
-            st.markdown(
-                """
-                **Ações preventivas recomendadas:**
-- **Limpeza e drenagem:** Realizar limpeza e vistoria de bueiros, ralos, calhas e galerias de drenagem; evitar o descarte de lixo em vias públicas e encostas.
-- **Segurança em encostas e áreas de risco:** Moradores de áreas sujeitas a deslizamentos ou alagamentos devem observar sinais de risco (rachaduras em paredes, postes/árvores inclinadas, água barrenta descendo o morro) e acionar a Defesa Civil (199).
-- **Mobilidade e trânsito:** Evitar atravessar ruas alagadas a pé ou de carro e redobrar a atenção em vias sujeitas a enxurradas.
-- **Acompanhamento oficial:** Ficar atento aos avisos e sirenes da Defesa Civil e do Alerta Rio.
-                """
-            )
-
-    # --- ALERTA DE CALOR SATURADO ---
-    if alerta_calor:
-        ini_c = (data_base + pd.Timedelta(days=11)).strftime("%d/%m/%Y")
-        fim_c = (data_base + pd.Timedelta(days=20)).strftime("%d/%m/%Y")
-
-        with st.container(border=True):
-            st.markdown(f"### 🌡️ Atenção para Calor Extremo (Abafado / Saturado)")
-            st.markdown(f"**Período esperado do evento:** **{ini_c} a {fim_c}** (médio a longo prazo, {p_calor*100:.1f}%)")
-            st.markdown(
-                """
-                **Ações preventivas recomendadas:**
-- **Saúde e serviços públicos:** Alerta preventivo a postos de saúde, hospitais e equipes de atenção básica para possível aumento de casos de desidratação, exaustão térmica e agravamento de doenças cardiovasculares ou respiratórias.
-- **Atividades ao ar livre:** Evitar exercícios físicos intensos e exposição prolongada ao sol nos horários mais quentes (entre 10h e 16h); usar roupas leves, protetor solar e buscar sombra/ambientes ventilados.
-- **Hidratação contínua:** Ingerir água com frequência, mesmo sem sentir sede, e dar atenção redobrada a **idosos, crianças, gestantes e trabalhadores externos**.
-- **Cuidado com animais:** Garantir água fresca e local sombreado para pets; evitar passeios com o asfalto quente.
-                """
-            )
-
-    st.caption(
-        "ℹ️ *Aviso: Ferramenta experimental de pesquisa acadêmica (UFRJ). As datas acima indicam a janela "
-        "estatística de maior probabilidade com base nas condições de hoje. Em situações de emergência, siga "
-        "sempre as orientações oficiais da Defesa Civil (199) e do Corpo de Bombeiros (193).*"
-    )
-
-# ==============================================================================
 # INTERFACE PRINCIPAL
 # ==============================================================================
-st.title("🌊 Monitoramento Costeiro e Alertas de Extremos — RJ")
+st.title("🌊 Monitoramento Costeiro — Rio de Janeiro")
 st.markdown("**Projeto de tese** — Doutorando **Vagner Luiz de Jesus Marques** | Departamento de Meteorologia — **UFRJ**")
-st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera) | Modelos Random Forest")
+st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera)")
 
 with st.sidebar:
     st.header("Controles")
@@ -192,85 +54,34 @@ with st.sidebar:
         st.cache_data.clear()
         st.rerun()
     st.markdown("---")
-    st.markdown("**Limiares de alerta:**")
-    st.markdown(f"- Chuva D+1 a D+3: `{LIMIAR_CHUVA_IMED:.0%}`")
-    st.markdown(f"- Chuva D+4 a D+6: `{LIMIAR_CHUVA_SEM:.0%}`")
-    st.markdown(f"- Calor Saturado D+11 a D+20: `{LIMIAR_CALOR:.0%}`")
+    st.markdown("**Parâmetro de referência:**")
+    st.markdown(f"- Limiar crítico de THI: `{LIMIAR_THI:.0f}`")
 
 try:
-    m_chuva_imed, m_chuva_sem, m_calor = carregar_modelos()
     df_feat = obter_dados_atualizados()
 except Exception as e:
-    st.error(f"Erro ao carregar modelos ou coletar dados: {e}")
+    st.error(f"Erro ao coletar dados: {e}")
     st.stop()
 
-# Última observação válida (hoje)
+# Última observação válida (hoje) e tendência de pressão em 24h
 hoje = df_feat.iloc[[-1]]
 data_base = hoje["data"].iloc[0]
 data_ref = data_base.strftime("%d/%m/%Y")
 
-X_chuva = hoje[FEATURES_CHUVA].fillna(0)
-X_calor = hoje[FEATURES_CALOR].fillna(0)
-
-prob_imed = float(m_chuva_imed.predict_proba(X_chuva)[0, 1])
-prob_sem = float(m_chuva_sem.predict_proba(X_chuva)[0, 1])
-prob_calor = float(m_calor.predict_proba(X_calor)[0, 1])
-
-st.subheader(f"Painel de Alertas — Referência: {data_ref}")
-
-# --- 3 CARTÕES DE ALERTA (SEM CORTE DE TEXTO E COM TEXTO CLARO) ---
-c1, c2, c3 = st.columns(3)
-
-def exibir_cartao(col, titulo, prob, limiar):
-    ativo = prob >= limiar
-    if ativo:
-        status_html = "<span style='color:#c0392b; font-weight:700;'>🔴 ALERTA ATIVO</span>"
-        delta_txt = f"{(prob - limiar)*100:+.1f} p.p. acima do limite ({limiar:.0%})"
-    else:
-        status_html = "<span style='color:#1e8449; font-weight:700;'>🟢 NORMAL</span>"
-        delta_txt = f"{(prob - limiar)*100:+.1f} p.p. abaixo do limite ({limiar:.0%})"
-
-    col.markdown(
-        f"<div style='font-size:15px; font-weight:600; margin-bottom:2px;'>{titulo}</div>"
-        f"<div style='font-size:13px; margin-bottom:6px;'>{status_html}</div>",
-        unsafe_allow_html=True,
-    )
-    col.metric(
-        label="Probabilidade prevista",
-        value=f"{prob*100:.1f}%",
-        delta=delta_txt,
-        delta_color="inverse" if ativo else "normal",
-        label_visibility="collapsed",
-    )
-    col.progress(min(max(prob, 0.0), 1.0))
-
-exibir_cartao(c1, "Chuva Extrema (D+1 a D+3)", prob_imed, LIMIAR_CHUVA_IMED)
-exibir_cartao(c2, "Chuva Extrema (D+4 a D+6)", prob_sem, LIMIAR_CHUVA_SEM)
-exibir_cartao(c3, "Calor Saturado (D+11 a D+20)", prob_calor, LIMIAR_CALOR)
-
-# --- DIAGNÓSTICO DE PRIORIDADE FÍSICA ---
-tipo_box, texto_diag = avaliar_cenario_dominante(prob_imed, prob_sem, prob_calor)
-if tipo_box == "warning":
-    st.warning(texto_diag, icon="⚠️")
-elif tipo_box == "error":
-    st.error(texto_diag, icon="🚨")
+pressao_hoje = float(hoje["pressao"].iloc[0])
+if len(df_feat) >= 2:
+    pressao_ontem = float(df_feat["pressao"].iloc[-2])
+    pressao_tend_24h = pressao_hoje - pressao_ontem
 else:
-    st.success(texto_diag, icon="✅")
-
-st.markdown("---")
-
-# --- ORIENTAÇÃO À POPULAÇÃO ---
-exibir_orientacoes_populacao(data_base, prob_imed, prob_sem, prob_calor)
-
-st.markdown("---")
+    pressao_tend_24h = 0.0
 
 # --- INDICADORES ATUAIS (OCEANO E ATMOSFERA) ---
-st.subheader("Condições Atuais (Boia RJ-4 & Atmosfera)")
+st.subheader(f"Condições Atuais (Boia RJ-4 & Atmosfera) — Referência: {data_ref}")
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("TSM Observada", f"{hoje['tsm'].iloc[0]:.2f} °C", f"Climatologia: {hoje['tsm_clim'].iloc[0]:.2f} °C")
 m2.metric("Anomalia de TSM", f"{hoje['tsm_anom'].iloc[0]:+.2f} °C", f"Média 6d: {hoje['tsm_anom_lag6_mean'].iloc[0]:+.2f} °C")
 m3.metric("THI (Calor Saturado)", f"{hoje['thi'].iloc[0]:.1f}", f"Limiar crítico: {LIMIAR_THI:.0f}")
-m4.metric("Pressão Atmosférica", f"{hoje['pressao'].iloc[0]:.1f} hPa", f"UR média: {hoje['ur'].iloc[0]:.0f}%")
+m4.metric("Pressão Atmosférica", f"{pressao_hoje:.1f} hPa", f"{pressao_tend_24h:+.1f} hPa em 24h | UR: {hoje['ur'].iloc[0]:.0f}%")
 
 st.markdown("---")
 
