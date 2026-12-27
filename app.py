@@ -3,8 +3,6 @@ import pandas as pd
 import streamlit as st
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
-import numpy as np
-from modelo_1d import estimar_forcantes_futuras, simular_coluna_1d_serie
 from mapa_thi import coletar_thi_rmrj, gerar_figura_mapa_thi
 
 # Importa o pipeline já validado em tempo real
@@ -19,13 +17,14 @@ from coleta_rj4_operacional import (
 # CONFIGURAÇÕES E CONSTANTES
 # ==============================================================================
 st.set_page_config(
-    page_title="Monitoramento Costeiro RJ — Tempo Real",
+    page_title="Monitoramento Costeiro RJ — Alarme de Anomalia Oceânica",
     page_icon="🌊",
     layout="wide",
 )
 
 PASTA_PROJETO = os.path.dirname(os.path.abspath(__file__))
 LIMIAR_THI = 83.0
+LIMIAR_ANOM_TSM = 0.0  # > 0 °C arma o alarme; <= 0 °C desarma
 
 # ==============================================================================
 # CARREGAMENTO DE DADOS (COM CACHE)
@@ -42,9 +41,48 @@ def obter_thi_espacial():
     return coletar_thi_rmrj()
 
 # ==============================================================================
+# LÓGICA DO ALARME POR ANOMALIA DE TSM (BOIA SIMCOSTA RJ-4)
+# ==============================================================================
+def diagnosticar_alarme_anomalia(df, limiar=0.0):
+    """
+    Verifica se a boia RJ-4 está com anomalia positiva de TSM no dia mais recente.
+    Se estiver ativa, encontra a data de início do episódio consecutivo atual.
+    """
+    df_ord = df.sort_values("data").dropna(subset=["tsm_anom"]).reset_index(drop=True)
+    if df_ord.empty:
+        return False, None, None, 0, 0.0
+
+    ultimo_idx = len(df_ord) - 1
+    anom_atual = float(df_ord.loc[ultimo_idx, "tsm_anom"])
+    data_atual = df_ord.loc[ultimo_idx, "data"]
+
+    if anom_atual <= limiar:
+        return False, None, data_atual, 0, anom_atual
+
+    # Volta no tempo até encontrar o início do pulso positivo consecutivo
+    idx_inicio = ultimo_idx
+    while idx_inicio > 0 and float(df_ord.loc[idx_inicio - 1, "tsm_anom"]) > limiar:
+        idx_inicio -= 1
+
+    data_inicio = df_ord.loc[idx_inicio, "data"]
+    dias_ativos = int((data_atual - data_inicio).days) + 1
+    return True, data_inicio, data_atual, dias_ativos, anom_atual
+
+
+def status_janela(data_atual, data_ini, data_fim):
+    """Retorna o rótulo de acompanhamento da janela em relação à data de hoje."""
+    if data_atual < data_ini:
+        dias_faltam = (data_ini - data_atual).days
+        return f"⏳ Em {dias_faltam}d"
+    elif data_ini <= data_atual <= data_fim:
+        return "🔴 EM ANDAMENTO"
+    else:
+        return "✅ Encerrada"
+
+# ==============================================================================
 # INTERFACE PRINCIPAL
 # ==============================================================================
-st.title("🌊 Monitoramento Costeiro — Rio de Janeiro")
+st.title("🌊 Monitoramento Costeiro e Alarme Oceânico — RJ")
 st.markdown("**Projeto de tese** — Doutorando **Vagner Luiz de Jesus Marques** | Departamento de Meteorologia — **UFRJ**")
 st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera)")
 
@@ -54,7 +92,9 @@ with st.sidebar:
         st.cache_data.clear()
         st.rerun()
     st.markdown("---")
-    st.markdown("**Parâmetro de referência:**")
+    st.markdown("**Critérios do painel:**")
+    st.markdown(f"- Disparo do alarme: `Anomalia de TSM > {LIMIAR_ANOM_TSM:.1f} °C`")
+    st.markdown("- Desarme do alarme: `Anomalia de TSM ≤ 0,0 °C`")
     st.markdown(f"- Limiar crítico de THI: `{LIMIAR_THI:.0f}`")
 
 try:
@@ -75,11 +115,61 @@ if len(df_feat) >= 2:
 else:
     pressao_tend_24h = 0.0
 
+# Diagnóstico do alarme da boia
+alarme_ativo, data_inicio_anom, data_atual_anom, dias_ativos, anom_atual = diagnosticar_alarme_anomalia(
+    df_feat, limiar=LIMIAR_ANOM_TSM
+)
+
+# ==============================================================================
+# SEÇÃO DO ALARME DE ANOMALIA OCEÂNICA (BOIA SIMCOSTA RJ-4)
+# ==============================================================================
+st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referência: {data_ref}")
+
+if alarme_ativo:
+    dia_atual_episodio = (data_atual_anom - data_inicio_anom).days + 1
+    st.error(
+        f"**🔴 ALARME ATIVO — Anomalia Positiva de TSM na Boia RJ-4**  \n"
+        f"- **Início da anomalia:** `{data_inicio_anom.strftime('%d/%m/%Y')}`  \n"
+        f"- **Duração atual:** `{dias_ativos} dia(s)` consecutivo(s) (Dia `D+{dia_atual_episodio - 1}` do episódio)  \n"
+        f"- **Anomalia de hoje:** `{anom_atual:+.2f} °C`  \n"
+        f"- *O alarme permanecerá ativo e será desarmado automaticamente quando a anomalia retornar a ≤ 0,0 °C.*",
+        icon="🚨",
+    )
+
+    st.markdown("#### 📅 Janelas de Eventos Esperados (a partir do início da anomalia)")
+
+    janelas = [
+        ("Chuva Intensa (Curto Prazo)", "D+1 a D+3", 1, 3, "Pré-condicionamento convectivo imediato (requer gatilho atmosférico)."),
+        ("Chuva Intensa (Médio Prazo)", "D+4 a D+6", 4, 6, "Janela semanal de risco pluviométrico (pico em Lag -6)."),
+        ("Zona de Transição", "D+7 a D+10", 7, 10, "Atraso de gatilho sinótico ou rampa de recarga evaporativa."),
+        ("Calor Saturado (THI ≥ 83)", "D+11 a D+20", 11, 20, "Recarga evaporativa madura e desconforto térmico crítico."),
+    ]
+
+    cols_j = st.columns(4)
+    for col, (titulo, tag, d_ini, d_fim, desc) in zip(cols_j, janelas):
+        dt_ini = data_inicio_anom + pd.Timedelta(days=d_ini)
+        dt_fim = data_inicio_anom + pd.Timedelta(days=d_fim)
+        st_txt = status_janela(data_atual_anom, dt_ini, dt_fim)
+        with col.container(border=True):
+            st.markdown(f"**{titulo}**")
+            st.caption(f"{tag} • **{st_txt}**")
+            st.markdown(f"**{dt_ini.strftime('%d/%m')} a {dt_fim.strftime('%d/%m/%Y')}**")
+            st.caption(desc)
+else:
+    st.success(
+        f"**🟢 ALARME DESARMADO — Sem Anomalia Positiva de TSM na Boia RJ-4**  \n"
+        f"A anomalia de TSM registrada em `{data_ref}` é de **`{anom_atual:+.2f} °C`** (abaixo ou igual ao limite de `0,0 °C`). "
+        f"O alarme será rearmado automaticamente assim que a boia registrar novo aquecimento anômalo.",
+        icon="✅",
+    )
+
+st.markdown("---")
+
 # --- INDICADORES ATUAIS (OCEANO E ATMOSFERA) ---
-st.subheader(f"Condições Atuais (Boia RJ-4 & Atmosfera) — Referência: {data_ref}")
+st.subheader("Condições Atuais (Boia RJ-4 & Atmosfera)")
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("TSM Observada", f"{hoje['tsm'].iloc[0]:.2f} °C", f"Climatologia: {hoje['tsm_clim'].iloc[0]:.2f} °C")
-m2.metric("Anomalia de TSM", f"{hoje['tsm_anom'].iloc[0]:+.2f} °C", f"Média 6d: {hoje['tsm_anom_lag6_mean'].iloc[0]:+.2f} °C")
+m2.metric("Anomalia de TSM", f"{anom_atual:+.2f} °C", f"Média 6d: {hoje['tsm_anom_lag6_mean'].iloc[0]:+.2f} °C")
 m3.metric("THI (Calor Saturado)", f"{hoje['thi'].iloc[0]:.1f}", f"Limiar crítico: {LIMIAR_THI:.0f}")
 m4.metric("Pressão Atmosférica", f"{pressao_hoje:.1f} hPa", f"{pressao_tend_24h:+.1f} hPa em 24h | UR: {hoje['ur'].iloc[0]:.0f}%")
 
@@ -103,6 +193,8 @@ ax1.fill_between(
     where=(df_feat["tsm"] < df_feat["tsm_clim"]),
     color="#3498db", alpha=0.25, label="Anomalia negativa"
 )
+if alarme_ativo and data_inicio_anom is not None:
+    ax1.axvline(data_inicio_anom, color="#c0392b", linestyle="-.", linewidth=1.4, label=f"Início da anomalia ({data_inicio_anom.strftime('%d/%m')})")
 ax1.set_ylabel("TSM (°C)")
 ax1.legend(loc="upper left", ncol=2, frameon=True)
 ax1.grid(alpha=0.25)
@@ -144,95 +236,6 @@ with st.expander("Ver tabela completa dos últimos 10 dias"):
         }),
         use_container_width=True,
     )
-
-# ==============================================================================
-# MODELO CONCEITUAL 1D — PROJEÇÃO FÍSICA EM TEMPO REAL
-# ==============================================================================
-st.markdown("---")
-st.subheader("🧪 Modelo Conceitual 1D — Projeção Física em Tempo Real")
-st.caption(
-    "Simulação horária de coluna única forçada pela tendência linear recente "
-    "de TSM, Pressão Atmosférica e VPD mar-ar coletados pela boia RJ-4 e Open-Meteo."
-)
-
-ctrl1, ctrl2 = st.columns(2)
-with ctrl1:
-    n_tend = st.slider(
-        "Dias recentes para calcular a tendência",
-        min_value=2, max_value=10, value=8,
-    )
-with ctrl2:
-    n_fut = st.slider(
-        "Dias futuros a simular",
-        min_value=1, max_value=5, value=1,
-    )
-
-colunas_1d = ["data", "tsm", "pressao", "vpd_mar_ar"]
-if all(c in df_feat.columns for c in colunas_1d) and len(df_feat) >= n_tend:
-    df_futuro = estimar_forcantes_futuras(
-        df_feat[colunas_1d].dropna(),
-        n_dias_tendencia=n_tend,
-        n_dias_futuro=n_fut,
-    )
-    sim_fut = simular_coluna_1d_serie(df_futuro)
-
-    # Métricas rápidas
-    k1, k2, k3 = st.columns(3)
-    k1.metric("THI Máximo Projetado", f"{sim_fut['THI'].max():.1f}", f"Limiar crítico: {LIMIAR_THI:.0f}")
-    k2.metric("Chuva Acumulada Projetada", f"{sim_fut['chuva_acum_mm'].iloc[-1]:.2f} mm")
-    k3.metric("TSM Média Projetada", f"{df_futuro['tsm'].mean():.2f} °C")
-
-    # Gráfico com todas as horas no eixo X e data da simulação
-    fig_1d, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(12, 7.2), sharex=True)
-
-    ax1.plot(sim_fut["hora"], sim_fut["tsm_forcante"], color="#2980b9", lw=2, label="TSM projetada (tendência)")
-    ax1.set_ylabel("TSM (°C)")
-    ax1.legend(loc="upper right", frameon=True)
-    ax1.grid(alpha=0.25)
-
-    ax2.plot(sim_fut["hora"], sim_fut["THI"], color="#d35400", lw=2, label="THI simulado")
-    ax2.axhline(LIMIAR_THI, color="#c0392b", ls=":", lw=1.4, label=f"Limiar crítico ({LIMIAR_THI:.0f})")
-    ax2.set_ylabel("THI")
-    ax2.legend(loc="upper right", frameon=True)
-    ax2.grid(alpha=0.25)
-
-    ax3.plot(sim_fut["hora"], sim_fut["chuva_acum_mm"], color="#1f618d", lw=2, label="Chuva acumulada (mm)")
-    ax3.set_ylabel("Chuva acum. (mm)")
-    ax3.legend(loc="upper left", frameon=True)
-    ax3.grid(alpha=0.25)
-
-    total_horas = int(n_fut * 24)
-    passo_tick = 1 if n_fut <= 2 else 2
-    ticks_horas = np.arange(0, total_horas, passo_tick)
-    ax3.set_xticks(ticks_horas)
-    ax3.set_xticklabels([f"{h % 24:02d}h" for h in ticks_horas], rotation=90, fontsize=7)
-
-    if n_fut == 1:
-        titulo_x = f"Hora do dia — Data da simulação: {df_futuro['data'].iloc[0]}"
-    else:
-        titulo_x = f"Horas do dia — Período da simulação: {df_futuro['data'].iloc[0]} a {df_futuro['data'].iloc[-1]}"
-    ax3.set_xlabel(titulo_x, fontsize=10, fontweight="bold")
-
-    for ax in (ax1, ax2, ax3):
-        for h_div in range(24, total_horas, 24):
-            ax.axvline(h_div, color="gray", ls=":", alpha=0.6)
-
-    ax3.set_xlim(0, total_horas - 1)
-    fig_1d.tight_layout()
-    st.pyplot(fig_1d)
-    plt.close(fig_1d)
-
-    with st.expander("Ver tabela das forçantes projetadas (TSM, Pressão e VPD)"):
-        st.dataframe(
-            df_futuro.style.format({
-                "tsm": "{:.2f}",
-                "pressao": "{:.1f}",
-                "vpd_mar_ar": "{:.2f}",
-            }),
-            use_container_width=True,
-        )
-else:
-    st.warning("Dados insuficientes ou colunas ausentes em `df_feat` para rodar o modelo 1D.")
 
 # ==============================================================================
 # MAPA ESPACIAL DE THI — REGIÃO METROPOLITANA DO RJ
