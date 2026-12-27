@@ -23,6 +23,7 @@ st.set_page_config(
 )
 
 PASTA_PROJETO = os.path.dirname(os.path.abspath(__file__))
+ARQUIVO_HISTORICO_ALARMES = os.path.join(PASTA_PROJETO, "historico_alarmes_tsm.csv")
 LIMIAR_THI = 83.0
 LIMIAR_ANOM_TSM = 0.0  # > 0 °C arma o alarme; <= 0 °C desarma o pulso
 
@@ -41,24 +42,28 @@ def obter_thi_espacial():
     return coletar_thi_rmrj()
 
 # ==============================================================================
-# LÓGICA DE ALARMES POR ANOMALIA DE TSM (BOIA SIMCOSTA RJ-4)
+# LÓGICA DE ALARMES E REGISTRO EM PLANILHA (CSV)
 # ==============================================================================
-def listar_alarmes_ativos(df, limiar=0.0):
+def listar_todos_episodios(df, limiar=0.0):
     """
-    Identifica todos os pulsos positivos de TSM que iniciaram nos últimos 20 dias
-    (ainda com janela D+1 a D+20 em andamento ou futura) e o status atual da boia.
+    Identifica todos os pulsos positivos de TSM presentes na série coletada.
+    Retorna:
+      - todos_episodios: lista completa (para salvar no histórico)
+      - episodios_ativos: apenas os que ainda têm janela D+1 a D+20 aberta
+      - boia_quente_hoje, data_atual, anom_atual
     """
     df_ord = df.sort_values("data").dropna(subset=["tsm_anom"]).reset_index(drop=True)
     if df_ord.empty:
-        return [], False, None, 0.0
+        return [], [], False, None, 0.0
 
     data_atual = df_ord["data"].iloc[-1]
     anom_atual = float(df_ord["tsm_anom"].iloc[-1])
     boia_quente_hoje = anom_atual > limiar
 
-    episodios = []
+    todos_episodios = []
     em_pulso = False
     dt_ini = None
+    anom_max = -999.0
 
     for _, row in df_ord.iterrows():
         val = float(row["tsm_anom"])
@@ -66,20 +71,82 @@ def listar_alarmes_ativos(df, limiar=0.0):
         if val > limiar and not em_pulso:
             em_pulso = True
             dt_ini = dt
+            anom_max = val
+        elif val > limiar and em_pulso:
+            if val > anom_max:
+                anom_max = val
         elif val <= limiar and em_pulso:
             em_pulso = False
             dt_fim = dt - pd.Timedelta(days=1)
-            if (dt_ini + pd.Timedelta(days=20)) >= data_atual:
-                episodios.append({"inicio": dt_ini, "fim": dt_fim, "ativo": False})
+            todos_episodios.append({
+                "inicio": dt_ini,
+                "fim": dt_fim,
+                "ativo": False,
+                "anom_max": anom_max,
+            })
 
-    # Se ainda estiver em pulso positivo no último dia
     if em_pulso and dt_ini is not None:
-        if (dt_ini + pd.Timedelta(days=20)) >= data_atual:
-            episodios.append({"inicio": dt_ini, "fim": data_atual, "ativo": True})
+        todos_episodios.append({
+            "inicio": dt_ini,
+            "fim": data_atual,
+            "ativo": True,
+            "anom_max": anom_max,
+        })
 
-    # Ordena do mais recente para o mais antigo
-    episodios.sort(key=lambda e: e["inicio"], reverse=True)
-    return episodios, boia_quente_hoje, data_atual, anom_atual
+    episodios_ativos = [
+        e for e in todos_episodios if (e["inicio"] + pd.Timedelta(days=20)) >= data_atual
+    ]
+
+    todos_episodios.sort(key=lambda e: e["inicio"], reverse=True)
+    episodios_ativos.sort(key=lambda e: e["inicio"], reverse=True)
+    return todos_episodios, episodios_ativos, boia_quente_hoje, data_atual, anom_atual
+
+
+def registrar_e_carregar_alarmes(todos_episodios, data_atual):
+    """
+    Salva/atualiza os episódios no arquivo historico_alarmes_tsm.csv (padrão Excel PT-BR)
+    e retorna o DataFrame completo pronto para visualização e download.
+    """
+    novos_registros = []
+    for ep in todos_episodios:
+        ini = ep["inicio"]
+        fim = ep["fim"]
+        duracao = (fim - ini).days + 1
+        novos_registros.append({
+            "data_inicio": ini.strftime("%d/%m/%Y"),
+            "data_fim": fim.strftime("%d/%m/%Y") if not ep["ativo"] else "Em curso",
+            "status_boia": "ATIVO" if ep["ativo"] else "Encerrado",
+            "duracao_dias": int(duracao),
+            "anom_max_tsm_c": round(float(ep["anom_max"]), 2),
+            "chuva_d1_d3": f"{(ini + pd.Timedelta(days=1)).strftime('%d/%m')} a {(ini + pd.Timedelta(days=3)).strftime('%d/%m/%Y')}",
+            "chuva_d4_d6": f"{(ini + pd.Timedelta(days=4)).strftime('%d/%m')} a {(ini + pd.Timedelta(days=6)).strftime('%d/%m/%Y')}",
+            "transicao_d7_d10": f"{(ini + pd.Timedelta(days=7)).strftime('%d/%m')} a {(ini + pd.Timedelta(days=10)).strftime('%d/%m/%Y')}",
+            "calor_d11_d20": f"{(ini + pd.Timedelta(days=11)).strftime('%d/%m')} a {(ini + pd.Timedelta(days=20)).strftime('%d/%m/%Y')}",
+            "ultima_atualizacao": data_atual.strftime("%d/%m/%Y"),
+        })
+
+    df_novos = pd.DataFrame(novos_registros)
+
+    if os.path.exists(ARQUIVO_HISTORICO_ALARMES):
+        try:
+            df_hist = pd.read_csv(ARQUIVO_HISTORICO_ALARMES, sep=";", decimal=",", encoding="utf-8-sig")
+            # Remove registros que serão atualizados pela mesma data_inicio
+            if not df_novos.empty and "data_inicio" in df_hist.columns:
+                df_hist = df_hist[~df_hist["data_inicio"].isin(df_novos["data_inicio"])]
+            df_total = pd.concat([df_novos, df_hist], ignore_index=True)
+        except Exception:
+            df_total = df_novos.copy()
+    else:
+        df_total = df_novos.copy()
+
+    if not df_total.empty:
+        # Ordena cronologicamente da data mais recente para a mais antiga
+        df_total["_ordem"] = pd.to_datetime(df_total["data_inicio"], format="%d/%m/%Y", errors="coerce")
+        df_total = df_total.sort_values("_ordem", ascending=False).drop(columns=["_ordem"]).reset_index(drop=True)
+        # Persiste no disco (padrão brasileiro para Excel)
+        df_total.to_csv(ARQUIVO_HISTORICO_ALARMES, index=False, sep=";", decimal=",", encoding="utf-8-sig")
+
+    return df_total
 
 
 def status_janela(data_atual, data_ini, data_fim):
@@ -148,17 +215,18 @@ if len(df_feat) >= 2:
 else:
     pressao_tend_24h = 0.0
 
-# Diagnóstico de todos os alarmes (em curso + anteriores com janela aberta)
-episodios_ativos, boia_quente_hoje, data_atual_anom, anom_atual = listar_alarmes_ativos(
+# Diagnóstico e registro automático dos alarmes em planilha
+todos_episodios, episodios_ativos, boia_quente_hoje, data_atual_anom, anom_atual = listar_todos_episodios(
     df_feat, limiar=LIMIAR_ANOM_TSM
 )
+df_hist_alarmes = registrar_e_carregar_alarmes(todos_episodios, data_atual_anom)
 
 # ==============================================================================
 # SEÇÃO DO ALARME DE ANOMALIA OCEÂNICA (BOIA SIMCOSTA RJ-4)
 # ==============================================================================
 st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referência: {data_ref}")
 
-if boia_quente_hoje:
+if boia_quente_hoje and episodios_ativos:
     ep_atual = episodios_ativos[0]
     dias_ativos = int((data_atual_anom - ep_atual["inicio"]).days) + 1
     st.error(
@@ -178,7 +246,7 @@ else:
         icon="✅",
     )
 
-# Exibe pulsos anteriores que já encerraram na boia, mas ainda possuem janelas D+1 a D+20 abertas
+# Exibe pulsos anteriores com janelas D+1 a D+20 ainda abertas
 episodios_anteriores = [e for e in episodios_ativos if not e["ativo"]]
 if episodios_anteriores:
     st.markdown("#### 🔁 Alarmes Anteriores com Janelas Ainda Ativas / Em Acompanhamento")
@@ -192,6 +260,23 @@ if episodios_anteriores:
             expanded=(dias_desde_ini <= 15),
         ):
             exibir_janelas_episodio(ep["inicio"], data_atual_anom)
+
+# Planilha / histórico completo de alarmes com botão de exportação
+with st.expander("📋 Histórico completo de alarmes salvos (exportar CSV para Excel)"):
+    if not df_hist_alarmes.empty:
+        st.dataframe(
+            df_hist_alarmes.style.format({"anom_max_tsm_c": "{:+.2f} °C"}),
+            use_container_width=True,
+        )
+        csv_alarmes = df_hist_alarmes.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+        st.download_button(
+            label="📥 Baixar histórico de alarmes (CSV para Excel)",
+            data=csv_alarmes,
+            file_name=f"historico_alarmes_tsm_{data_atual_anom.strftime('%Y-%m-%d')}.csv",
+            mime="text/csv",
+        )
+    else:
+        st.info("Nenhum episódio de anomalia positiva de TSM registrado até o momento.")
 
 st.markdown("---")
 
