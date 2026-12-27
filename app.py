@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import numpy as np
 from modelo_1d import estimar_forcantes_futuras, simular_coluna_1d_serie
+from mapa_thi import coletar_thi_rmrj, gerar_figura_mapa_thi
 
 # Importa o pipeline já validado em tempo real
 from coleta_rj4_operacional import (
@@ -54,6 +55,10 @@ def obter_dados_atualizados():
     df_ar = coletar_ar_openmeteo(dias=35)
     clim_dict = carregar_climatologia(os.path.join(PASTA_PROJETO, "climatologia_tsm_rj4.csv"))
     return calcular_features_completas(df_rj4, df_ar, clim_tsm_diaria=clim_dict)
+
+@st.cache_data(ttl=1800)  # Atualiza o mapa de THI a cada 30 minutos
+def obter_thi_espacial():
+    return coletar_thi_rmrj()
 
 # ==============================================================================
 # LÓGICA FÍSICA DE PRIORIDADE / HIERARQUIA ENTRE EVENTOS
@@ -143,10 +148,10 @@ def exibir_orientacoes_populacao(data_base, p_imed, p_sem, p_calor):
             st.markdown(
                 """
                 **Ações preventivas recomendadas:**
-                * **Limpeza e drenagem:** Realizar limpeza e vistoria de bueiros, ralos, calhas e galerias de drenagem; evitar o descarte de lixo em vias públicas e encostas.
-                * **Segurança em encostas e áreas de risco:** Moradores de áreas sujeitas a deslizamentos ou alagamentos devem observar sinais de risco (rachaduras em paredes, postes/árvores inclinadas, água barrenta descendo o morro) e acionar a Defesa Civil (199).
-                * **Mobilidade e trânsito:** Evitar atravessar ruas alagadas a pé ou de carro e redobrar a atenção em vias sujeitas a enxurradas.
-                * **Acompanhamento oficial:** Ficar atento aos avisos e sirenes da Defesa Civil e do Alerta Rio.
+- **Limpeza e drenagem:** Realizar limpeza e vistoria de bueiros, ralos, calhas e galerias de drenagem; evitar o descarte de lixo em vias públicas e encostas.
+- **Segurança em encostas e áreas de risco:** Moradores de áreas sujeitas a deslizamentos ou alagamentos devem observar sinais de risco (rachaduras em paredes, postes/árvores inclinadas, água barrenta descendo o morro) e acionar a Defesa Civil (199).
+- **Mobilidade e trânsito:** Evitar atravessar ruas alagadas a pé ou de carro e redobrar a atenção em vias sujeitas a enxurradas.
+- **Acompanhamento oficial:** Ficar atento aos avisos e sirenes da Defesa Civil e do Alerta Rio.
                 """
             )
 
@@ -161,10 +166,10 @@ def exibir_orientacoes_populacao(data_base, p_imed, p_sem, p_calor):
             st.markdown(
                 """
                 **Ações preventivas recomendadas:**
-                * **Saúde e serviços públicos:** Alerta preventivo a postos de saúde, hospitais e equipes de atenção básica para possível aumento de casos de desidratação, exaustão térmica e agravamento de doenças cardiovasculares ou respiratórias.
-                * **Atividades ao ar livre:** Evitar exercícios físicos intensos e exposição prolongada ao sol nos horários mais quentes (entre 10h e 16h); usar roupas leves, protetor solar e buscar sombra/ambientes ventilados.
-                * **Hidratação contínua:** Ingerir água com frequência, mesmo sem sentir sede, e dar atenção redobrada a **idosos, crianças, gestantes e trabalhadores externos**.
-                * **Cuidado com animais:** Garantir água fresca e local sombreado para pets; evitar passeios com o asfalto quente.
+- **Saúde e serviços públicos:** Alerta preventivo a postos de saúde, hospitais e equipes de atenção básica para possível aumento de casos de desidratação, exaustão térmica e agravamento de doenças cardiovasculares ou respiratórias.
+- **Atividades ao ar livre:** Evitar exercícios físicos intensos e exposição prolongada ao sol nos horários mais quentes (entre 10h e 16h); usar roupas leves, protetor solar e buscar sombra/ambientes ventilados.
+- **Hidratação contínua:** Ingerir água com frequência, mesmo sem sentir sede, e dar atenção redobrada a **idosos, crianças, gestantes e trabalhadores externos**.
+- **Cuidado com animais:** Garantir água fresca e local sombreado para pets; evitar passeios com o asfalto quente.
                 """
             )
 
@@ -254,7 +259,7 @@ else:
 
 st.markdown("---")
 
-# --- ORIENTAÇÃO À POPULAÇÃO (NOVO BLOCO COM DATAS REAIS E AÇÕES) ---
+# --- ORIENTAÇÃO À POPULAÇÃO ---
 exibir_orientacoes_populacao(data_base, prob_imed, prob_sem, prob_calor)
 
 st.markdown("---")
@@ -310,6 +315,7 @@ plt.setp(ax2.get_xticklabels(), rotation=25, ha="right")
 
 fig.tight_layout()
 st.pyplot(fig)
+plt.close(fig)
 
 with st.expander("Ver tabela completa dos últimos 10 dias"):
     cols_tabela = ["data", "tsm", "tsm_clim", "tsm_anom", "tsm_anom_lag6_mean", "thi", "vpd_mar_ar", "pressao"]
@@ -327,10 +333,10 @@ with st.expander("Ver tabela completa dos últimos 10 dias"):
         }),
         use_container_width=True,
     )
+
 # ==============================================================================
 # MODELO CONCEITUAL 1D — PROJEÇÃO FÍSICA EM TEMPO REAL
 # ==============================================================================
-
 st.markdown("---")
 st.subheader("🧪 Modelo Conceitual 1D — Projeção Física em Tempo Real")
 st.caption(
@@ -338,7 +344,6 @@ st.caption(
     "de TSM, Pressão Atmosférica e VPD mar-ar coletados pela boia RJ-4 e Open-Meteo."
 )
 
-# Controles interativos na própria seção
 ctrl1, ctrl2 = st.columns(2)
 with ctrl1:
     n_tend = st.slider(
@@ -417,3 +422,53 @@ if all(c in df_feat.columns for c in colunas_1d) and len(df_feat) >= n_tend:
         )
 else:
     st.warning("Dados insuficientes ou colunas ausentes em `df_feat` para rodar o modelo 1D.")
+
+# ==============================================================================
+# MAPA ESPACIAL DE THI — REGIÃO METROPOLITANA DO RJ
+# ==============================================================================
+st.markdown("---")
+st.subheader("🗺️ Mapa Espacial de THI — Região Metropolitana do RJ")
+st.caption(
+    "Temperatura e umidade relativa coletadas em tempo real (Open-Meteo) "
+    "com interpolação suavizada (RBF + filtro Gaussiano)."
+)
+
+try:
+    df_thi_mapa = obter_thi_espacial()
+    fig_mapa = gerar_figura_mapa_thi(df_thi_mapa, limiar_thi=LIMIAR_THI)
+    st.pyplot(fig_mapa)
+    plt.close(fig_mapa)
+
+    with st.expander("Ver tabela dos pontos e exportar dados (CSV)"):
+        df_thi_exp = (
+            df_thi_mapa[["nome", "lat", "lon", "temp_c", "ur_pct", "thi", "horario"]]
+            .sort_values("thi", ascending=False)
+            .reset_index(drop=True)
+            .copy()
+        )
+        df_thi_exp["status"] = df_thi_exp["thi"].apply(
+            lambda x: "CRÍTICO" if x >= LIMIAR_THI else "Normal"
+        )
+
+        st.dataframe(
+            df_thi_exp.style.format({
+                "lat": "{:.3f}",
+                "lon": "{:.3f}",
+                "temp_c": "{:.1f} °C",
+                "ur_pct": "{:.0f}%",
+                "thi": "{:.1f}",
+            }),
+            use_container_width=True,
+        )
+
+        # Exportação CSV no padrão brasileiro (; e ,) para abrir corretamente no Excel
+        csv_thi = df_thi_exp.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+        carimbo = df_thi_exp["horario"].iloc[0].replace(" ", "_").replace(":", "h")
+        st.download_button(
+            label="📥 Baixar tabela de THI (CSV para Excel)",
+            data=csv_thi,
+            file_name=f"thi_rmrj_{carimbo}.csv",
+            mime="text/csv",
+        )
+except Exception as e:
+    st.warning(f"Não foi possível carregar o mapa de THI agora: {e}")
