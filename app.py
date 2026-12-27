@@ -34,7 +34,7 @@ FEATURES_CHUVA = [
 ]
 FEATURES_CALOR = FEATURES_CHUVA + ["tsm_anom_lag14_mean", "tsm_anom_lag21_mean"]
 
-LIMIAR_CHUVA_IMED = 0.60   # D+1 a D+3
+LIMIAR_CHUVA_IMED = 0.50   # D+1 a D+3
 LIMIAR_CHUVA_SEM = 0.50    # D+4 a D+6
 LIMIAR_CALOR = 0.60        # D+11 a D+20
 LIMIAR_THI = 83.0
