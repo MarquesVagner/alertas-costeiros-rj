@@ -5,3 +5,6 @@ requests
 matplotlib
 scikit-learn
 joblib
+scipy
+cartopy
+shapely
