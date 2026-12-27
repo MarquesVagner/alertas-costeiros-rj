@@ -46,15 +46,15 @@ def obter_thi_espacial():
 def listar_todos_episodios(df):
     """
     Dispara o alarme quando TSM observada > Climatologia (tsm > tsm_clim)
-    e desarma quando TSM observada <= Climatologia (tsm <= tsm_clim).
+    e desarma/encerra o acompanhamento quando TSM observada <= Climatologia.
     Retorna:
-      - todos_episodios: lista completa (para salvar no histórico)
-      - episodios_ativos: apenas os que ainda têm janela D+1 a D+20 aberta
+      - todos_episodios: lista completa (para salvar no histórico CSV)
+      - ep_atual: dicionário do pulso ativo hoje (ou None se desarmado)
       - boia_acima_clim_hoje, data_atual, anom_atual
     """
     df_ord = df.sort_values("data").dropna(subset=["tsm", "tsm_clim"]).reset_index(drop=True)
     if df_ord.empty:
-        return [], [], False, None, 0.0
+        return [], None, False, None, 0.0
 
     data_atual = df_ord["data"].iloc[-1]
     tsm_atual = float(df_ord["tsm"].iloc[-1])
@@ -90,27 +90,24 @@ def listar_todos_episodios(df):
                 "anom_max": anom_max,
             })
 
+    ep_atual = None
     if em_pulso and dt_ini is not None:
-        todos_episodios.append({
+        ep_atual = {
             "inicio": dt_ini,
             "fim": data_atual,
             "ativo": True,
             "anom_max": anom_max,
-        })
-
-    episodios_ativos = [
-        e for e in todos_episodios if (e["inicio"] + pd.Timedelta(days=20)) >= data_atual
-    ]
+        }
+        todos_episodios.append(ep_atual)
 
     todos_episodios.sort(key=lambda e: e["inicio"], reverse=True)
-    episodios_ativos.sort(key=lambda e: e["inicio"], reverse=True)
-    return todos_episodios, episodios_ativos, boia_acima_clim_hoje, data_atual, anom_atual
+    return todos_episodios, ep_atual, boia_acima_clim_hoje, data_atual, anom_atual
 
 
 def registrar_e_carregar_alarmes(todos_episodios, data_atual):
     """
-    Salva/atualiza os episódios no arquivo historico_alarmes_tsm.csv (padrão Excel PT-BR)
-    e retorna o DataFrame completo pronto para visualização e download.
+    Salva/atualiza todos os episódios (ativos e encerrados) no arquivo
+    historico_alarmes_tsm.csv (padrão Excel PT-BR) e retorna o DataFrame completo.
     """
     novos_registros = []
     for ep in todos_episodios:
@@ -135,7 +132,6 @@ def registrar_e_carregar_alarmes(todos_episodios, data_atual):
     if os.path.exists(ARQUIVO_HISTORICO_ALARMES):
         try:
             df_hist = pd.read_csv(ARQUIVO_HISTORICO_ALARMES, sep=";", decimal=",", encoding="utf-8-sig")
-            # Remove registros que serão atualizados pela mesma data_inicio
             if not df_novos.empty and "data_inicio" in df_hist.columns:
                 df_hist = df_hist[~df_hist["data_inicio"].isin(df_novos["data_inicio"])]
             df_total = pd.concat([df_novos, df_hist], ignore_index=True)
@@ -164,7 +160,7 @@ def status_janela(data_atual, data_ini, data_fim):
 
 
 def exibir_janelas_episodio(data_inicio, data_atual):
-    """Exibe os 4 cartões de janelas esperadas para um episódio de anomalia."""
+    """Exibe os 4 cartões de janelas esperadas para o pulso ativo."""
     janelas = [
         ("Chuva Intensa (Curto Prazo)", "D+1 a D+3", 1, 3, "Pré-condicionamento convectivo imediato (requer gatilho atmosférico)."),
         ("Chuva Intensa (Médio Prazo)", "D+4 a D+6", 4, 6, "Janela semanal de risco pluviométrico (pico em Lag -6)."),
@@ -197,7 +193,7 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("**Critérios do painel:**")
     st.markdown("- Disparo do alarme: `TSM observada > Climatologia`")
-    st.markdown("- Desarme do pulso: `TSM observada ≤ Climatologia`")
+    st.markdown("- Desarme / encerramento: `TSM observada ≤ Climatologia`")
     st.markdown(f"- Limiar crítico de THI: `{LIMIAR_THI:.0f}`")
 
 try:
@@ -219,7 +215,7 @@ else:
     pressao_tend_24h = 0.0
 
 # Diagnóstico e registro automático dos alarmes em planilha
-todos_episodios, episodios_ativos, boia_quente_hoje, data_atual_anom, anom_atual = listar_todos_episodios(df_feat)
+todos_episodios, ep_atual, boia_quente_hoje, data_atual_anom, anom_atual = listar_todos_episodios(df_feat)
 df_hist_alarmes = registrar_e_carregar_alarmes(todos_episodios, data_atual_anom)
 
 # ==============================================================================
@@ -227,41 +223,26 @@ df_hist_alarmes = registrar_e_carregar_alarmes(todos_episodios, data_atual_anom)
 # ==============================================================================
 st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referência: {data_ref}")
 
-if boia_quente_hoje and episodios_ativos:
-    ep_atual = episodios_ativos[0]
+if boia_quente_hoje and ep_atual is not None:
     dias_ativos = int((data_atual_anom - ep_atual["inicio"]).days) + 1
     st.error(
         f"**🔴 ALARME ATIVO — TSM Acima da Climatologia na Boia RJ-4**  \n"
         f"- **Início do pulso atual:** `{ep_atual['inicio'].strftime('%d/%m/%Y')}`  \n"
         f"- **Duração atual:** `{dias_ativos} dia(s)` consecutivo(s)  \n"
         f"- **TSM / Climatologia hoje:** `{hoje['tsm'].iloc[0]:.2f} °C` vs. `{hoje['tsm_clim'].iloc[0]:.2f} °C` (`{anom_atual:+.2f} °C`)  \n"
-        f"- *O pulso atual permanecerá armado até a TSM observada retornar a valor igual ou abaixo da climatologia.*",
+        f"- *O acompanhamento é encerrado automaticamente quando a TSM observada retornar a valor igual ou abaixo da climatologia.*",
         icon="🚨",
     )
     st.markdown(f"#### 📅 Janelas do Pulso Atual (início em {ep_atual['inicio'].strftime('%d/%m/%Y')})")
     exibir_janelas_episodio(ep_atual["inicio"], data_atual_anom)
 else:
     st.success(
-        f"**🟢 BOIA DESARMADA HOJE — TSM Igual ou Abaixo da Climatologia em {data_ref}**  \n"
+        f"**🟢 ALARME DESARMADO — Acompanhamento Encerrado em {data_ref}**  \n"
         f"A TSM observada hoje está igual ou abaixo da climatologia "
-        f"(`{hoje['tsm'].iloc[0]:.2f} °C` vs. `{hoje['tsm_clim'].iloc[0]:.2f} °C`, anomalia `{anom_atual:+.2f} °C`).",
+        f"(`{hoje['tsm'].iloc[0]:.2f} °C` vs. `{hoje['tsm_clim'].iloc[0]:.2f} °C`, anomalia `{anom_atual:+.2f} °C`). "
+        f"Pulsos anteriores foram encerrados e permanecem registrados apenas no histórico abaixo.",
         icon="✅",
     )
-
-# Exibe pulsos anteriores com janelas D+1 a D+20 ainda abertas
-episodios_anteriores = [e for e in episodios_ativos if not e["ativo"]]
-if episodios_anteriores:
-    st.markdown("#### 🔁 Alarmes Anteriores com Janelas Ainda Ativas / Em Acompanhamento")
-    for ep in episodios_anteriores:
-        ini_str = ep["inicio"].strftime("%d/%m/%Y")
-        fim_str = ep["fim"].strftime("%d/%m/%Y")
-        duracao_ep = (ep["fim"] - ep["inicio"]).days + 1
-        dias_desde_ini = (data_atual_anom - ep["inicio"]).days
-        with st.expander(
-            f"Pulso de {ini_str} a {fim_str} ({duracao_ep}d de duração) — hoje é D+{dias_desde_ini} deste episódio",
-            expanded=(dias_desde_ini <= 15),
-        ):
-            exibir_janelas_episodio(ep["inicio"], data_atual_anom)
 
 # Planilha / histórico completo de alarmes com botão de exportação
 with st.expander("📋 Histórico completo de alarmes salvos (exportar CSV para Excel)"):
@@ -311,14 +292,15 @@ ax1.fill_between(
     color="#3498db", alpha=0.25, label="Igual/abaixo da climatologia"
 )
 
-# Marca no gráfico o início de todos os pulsos com janelas ainda ativas
-for idx, ep in enumerate(episodios_ativos):
-    cor_linha = "#c0392b" if ep["ativo"] else "#7d3c98"
-    estilo = "-." if ep["ativo"] else ":"
-    rotulo = f"Início pulso atual ({ep['inicio'].strftime('%d/%m')})" if ep["ativo"] else (
-        f"Pulso anterior ({ep['inicio'].strftime('%d/%m')})" if idx == 1 else None
+# Marca no gráfico apenas o início do pulso ativo atual (se houver)
+if boia_quente_hoje and ep_atual is not None:
+    ax1.axvline(
+        ep_atual["inicio"],
+        color="#c0392b",
+        linestyle="-.",
+        linewidth=1.4,
+        label=f"Início pulso atual ({ep_atual['inicio'].strftime('%d/%m')})",
     )
-    ax1.axvline(ep["inicio"], color=cor_linha, linestyle=estilo, linewidth=1.4, label=rotulo)
 
 ax1.set_ylabel("TSM (°C)")
 ax1.legend(loc="upper left", ncol=2, frameon=True)
