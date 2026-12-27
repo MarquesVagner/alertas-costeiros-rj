@@ -24,7 +24,7 @@ st.set_page_config(
 
 PASTA_PROJETO = os.path.dirname(os.path.abspath(__file__))
 LIMIAR_THI = 83.0
-LIMIAR_ANOM_TSM = 0.0  # > 0 °C arma o alarme; <= 0 °C desarma
+LIMIAR_ANOM_TSM = 0.0  # > 0 °C arma o alarme; <= 0 °C desarma o pulso
 
 # ==============================================================================
 # CARREGAMENTO DE DADOS (COM CACHE)
@@ -41,32 +41,45 @@ def obter_thi_espacial():
     return coletar_thi_rmrj()
 
 # ==============================================================================
-# LÓGICA DO ALARME POR ANOMALIA DE TSM (BOIA SIMCOSTA RJ-4)
+# LÓGICA DE ALARMES POR ANOMALIA DE TSM (BOIA SIMCOSTA RJ-4)
 # ==============================================================================
-def diagnosticar_alarme_anomalia(df, limiar=0.0):
+def listar_alarmes_ativos(df, limiar=0.0):
     """
-    Verifica se a boia RJ-4 está com anomalia positiva de TSM no dia mais recente.
-    Se estiver ativa, encontra a data de início do episódio consecutivo atual.
+    Identifica todos os pulsos positivos de TSM que iniciaram nos últimos 20 dias
+    (ainda com janela D+1 a D+20 em andamento ou futura) e o status atual da boia.
     """
     df_ord = df.sort_values("data").dropna(subset=["tsm_anom"]).reset_index(drop=True)
     if df_ord.empty:
-        return False, None, None, 0, 0.0
+        return [], False, None, 0.0
 
-    ultimo_idx = len(df_ord) - 1
-    anom_atual = float(df_ord.loc[ultimo_idx, "tsm_anom"])
-    data_atual = df_ord.loc[ultimo_idx, "data"]
+    data_atual = df_ord["data"].iloc[-1]
+    anom_atual = float(df_ord["tsm_anom"].iloc[-1])
+    boia_quente_hoje = anom_atual > limiar
 
-    if anom_atual <= limiar:
-        return False, None, data_atual, 0, anom_atual
+    episodios = []
+    em_pulso = False
+    dt_ini = None
 
-    # Volta no tempo até encontrar o início do pulso positivo consecutivo
-    idx_inicio = ultimo_idx
-    while idx_inicio > 0 and float(df_ord.loc[idx_inicio - 1, "tsm_anom"]) > limiar:
-        idx_inicio -= 1
+    for _, row in df_ord.iterrows():
+        val = float(row["tsm_anom"])
+        dt = row["data"]
+        if val > limiar and not em_pulso:
+            em_pulso = True
+            dt_ini = dt
+        elif val <= limiar and em_pulso:
+            em_pulso = False
+            dt_fim = dt - pd.Timedelta(days=1)
+            if (dt_ini + pd.Timedelta(days=20)) >= data_atual:
+                episodios.append({"inicio": dt_ini, "fim": dt_fim, "ativo": False})
 
-    data_inicio = df_ord.loc[idx_inicio, "data"]
-    dias_ativos = int((data_atual - data_inicio).days) + 1
-    return True, data_inicio, data_atual, dias_ativos, anom_atual
+    # Se ainda estiver em pulso positivo no último dia
+    if em_pulso and dt_ini is not None:
+        if (dt_ini + pd.Timedelta(days=20)) >= data_atual:
+            episodios.append({"inicio": dt_ini, "fim": data_atual, "ativo": True})
+
+    # Ordena do mais recente para o mais antigo
+    episodios.sort(key=lambda e: e["inicio"], reverse=True)
+    return episodios, boia_quente_hoje, data_atual, anom_atual
 
 
 def status_janela(data_atual, data_ini, data_fim):
@@ -78,6 +91,26 @@ def status_janela(data_atual, data_ini, data_fim):
         return "🔴 EM ANDAMENTO"
     else:
         return "✅ Encerrada"
+
+
+def exibir_janelas_episodio(data_inicio, data_atual):
+    """Exibe os 4 cartões de janelas esperadas para um episódio de anomalia."""
+    janelas = [
+        ("Chuva Intensa (Curto Prazo)", "D+1 a D+3", 1, 3, "Pré-condicionamento convectivo imediato (requer gatilho atmosférico)."),
+        ("Chuva Intensa (Médio Prazo)", "D+4 a D+6", 4, 6, "Janela semanal de risco pluviométrico (pico em Lag -6)."),
+        ("Zona de Transição", "D+7 a D+10", 7, 10, "Atraso de gatilho sinótico ou rampa de recarga evaporativa."),
+        ("Calor Saturado (THI ≥ 83)", "D+11 a D+20", 11, 20, "Recarga evaporativa madura e desconforto térmico crítico."),
+    ]
+    cols_j = st.columns(4)
+    for col, (titulo, tag, d_ini, d_fim, desc) in zip(cols_j, janelas):
+        dt_ini = data_inicio + pd.Timedelta(days=d_ini)
+        dt_fim = data_inicio + pd.Timedelta(days=d_fim)
+        st_txt = status_janela(data_atual, dt_ini, dt_fim)
+        with col.container(border=True):
+            st.markdown(f"**{titulo}**")
+            st.caption(f"{tag} • **{st_txt}**")
+            st.markdown(f"**{dt_ini.strftime('%d/%m')} a {dt_fim.strftime('%d/%m/%Y')}**")
+            st.caption(desc)
 
 # ==============================================================================
 # INTERFACE PRINCIPAL
@@ -94,7 +127,7 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("**Critérios do painel:**")
     st.markdown(f"- Disparo do alarme: `Anomalia de TSM > {LIMIAR_ANOM_TSM:.1f} °C`")
-    st.markdown("- Desarme do alarme: `Anomalia de TSM ≤ 0,0 °C`")
+    st.markdown("- Desarme do pulso: `Anomalia de TSM ≤ 0,0 °C`")
     st.markdown(f"- Limiar crítico de THI: `{LIMIAR_THI:.0f}`")
 
 try:
@@ -115,8 +148,8 @@ if len(df_feat) >= 2:
 else:
     pressao_tend_24h = 0.0
 
-# Diagnóstico do alarme da boia
-alarme_ativo, data_inicio_anom, data_atual_anom, dias_ativos, anom_atual = diagnosticar_alarme_anomalia(
+# Diagnóstico de todos os alarmes (em curso + anteriores com janela aberta)
+episodios_ativos, boia_quente_hoje, data_atual_anom, anom_atual = listar_alarmes_ativos(
     df_feat, limiar=LIMIAR_ANOM_TSM
 )
 
@@ -125,43 +158,40 @@ alarme_ativo, data_inicio_anom, data_atual_anom, dias_ativos, anom_atual = diagn
 # ==============================================================================
 st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referência: {data_ref}")
 
-if alarme_ativo:
-    dia_atual_episodio = (data_atual_anom - data_inicio_anom).days + 1
+if boia_quente_hoje:
+    ep_atual = episodios_ativos[0]
+    dias_ativos = int((data_atual_anom - ep_atual["inicio"]).days) + 1
     st.error(
         f"**🔴 ALARME ATIVO — Anomalia Positiva de TSM na Boia RJ-4**  \n"
-        f"- **Início da anomalia:** `{data_inicio_anom.strftime('%d/%m/%Y')}`  \n"
-        f"- **Duração atual:** `{dias_ativos} dia(s)` consecutivo(s) (Dia `D+{dia_atual_episodio - 1}` do episódio)  \n"
+        f"- **Início do pulso atual:** `{ep_atual['inicio'].strftime('%d/%m/%Y')}`  \n"
+        f"- **Duração atual:** `{dias_ativos} dia(s)` consecutivo(s)  \n"
         f"- **Anomalia de hoje:** `{anom_atual:+.2f} °C`  \n"
-        f"- *O alarme permanecerá ativo e será desarmado automaticamente quando a anomalia retornar a ≤ 0,0 °C.*",
+        f"- *O pulso atual permanecerá armado até a anomalia retornar a ≤ 0,0 °C.*",
         icon="🚨",
     )
-
-    st.markdown("#### 📅 Janelas de Eventos Esperados (a partir do início da anomalia)")
-
-    janelas = [
-        ("Chuva Intensa (Curto Prazo)", "D+1 a D+3", 1, 3, "Pré-condicionamento convectivo imediato (requer gatilho atmosférico)."),
-        ("Chuva Intensa (Médio Prazo)", "D+4 a D+6", 4, 6, "Janela semanal de risco pluviométrico (pico em Lag -6)."),
-        ("Zona de Transição", "D+7 a D+10", 7, 10, "Atraso de gatilho sinótico ou rampa de recarga evaporativa."),
-        ("Calor Saturado (THI ≥ 83)", "D+11 a D+20", 11, 20, "Recarga evaporativa madura e desconforto térmico crítico."),
-    ]
-
-    cols_j = st.columns(4)
-    for col, (titulo, tag, d_ini, d_fim, desc) in zip(cols_j, janelas):
-        dt_ini = data_inicio_anom + pd.Timedelta(days=d_ini)
-        dt_fim = data_inicio_anom + pd.Timedelta(days=d_fim)
-        st_txt = status_janela(data_atual_anom, dt_ini, dt_fim)
-        with col.container(border=True):
-            st.markdown(f"**{titulo}**")
-            st.caption(f"{tag} • **{st_txt}**")
-            st.markdown(f"**{dt_ini.strftime('%d/%m')} a {dt_fim.strftime('%d/%m/%Y')}**")
-            st.caption(desc)
+    st.markdown(f"#### 📅 Janelas do Pulso Atual (início em {ep_atual['inicio'].strftime('%d/%m/%Y')})")
+    exibir_janelas_episodio(ep_atual["inicio"], data_atual_anom)
 else:
     st.success(
-        f"**🟢 ALARME DESARMADO — Sem Anomalia Positiva de TSM na Boia RJ-4**  \n"
-        f"A anomalia de TSM registrada em `{data_ref}` é de **`{anom_atual:+.2f} °C`** (abaixo ou igual ao limite de `0,0 °C`). "
-        f"O alarme será rearmado automaticamente assim que a boia registrar novo aquecimento anômalo.",
+        f"**🟢 BOIA DESARMADA HOJE — Sem Anomalia Positiva de TSM em {data_ref}**  \n"
+        f"A anomalia de TSM registrada hoje é de **`{anom_atual:+.2f} °C`** (abaixo ou igual a `0,0 °C`).",
         icon="✅",
     )
+
+# Exibe pulsos anteriores que já encerraram na boia, mas ainda possuem janelas D+1 a D+20 abertas
+episodios_anteriores = [e for e in episodios_ativos if not e["ativo"]]
+if episodios_anteriores:
+    st.markdown("#### 🔁 Alarmes Anteriores com Janelas Ainda Ativas / Em Acompanhamento")
+    for ep in episodios_anteriores:
+        ini_str = ep["inicio"].strftime("%d/%m/%Y")
+        fim_str = ep["fim"].strftime("%d/%m/%Y")
+        duracao_ep = (ep["fim"] - ep["inicio"]).days + 1
+        dias_desde_ini = (data_atual_anom - ep["inicio"]).days
+        with st.expander(
+            f"Pulso de {ini_str} a {fim_str} ({duracao_ep}d de duração) — hoje é D+{dias_desde_ini} deste episódio",
+            expanded=(dias_desde_ini <= 15),
+        ):
+            exibir_janelas_episodio(ep["inicio"], data_atual_anom)
 
 st.markdown("---")
 
@@ -193,8 +223,16 @@ ax1.fill_between(
     where=(df_feat["tsm"] < df_feat["tsm_clim"]),
     color="#3498db", alpha=0.25, label="Anomalia negativa"
 )
-if alarme_ativo and data_inicio_anom is not None:
-    ax1.axvline(data_inicio_anom, color="#c0392b", linestyle="-.", linewidth=1.4, label=f"Início da anomalia ({data_inicio_anom.strftime('%d/%m')})")
+
+# Marca no gráfico o início de todos os pulsos com janelas ainda ativas
+for idx, ep in enumerate(episodios_ativos):
+    cor_linha = "#c0392b" if ep["ativo"] else "#7d3c98"
+    estilo = "-." if ep["ativo"] else ":"
+    rotulo = f"Início pulso atual ({ep['inicio'].strftime('%d/%m')})" if ep["ativo"] else (
+        f"Pulso anterior ({ep['inicio'].strftime('%d/%m')})" if idx == 1 else None
+    )
+    ax1.axvline(ep["inicio"], color=cor_linha, linestyle=estilo, linewidth=1.4, label=rotulo)
+
 ax1.set_ylabel("TSM (°C)")
 ax1.legend(loc="upper left", ncol=2, frameon=True)
 ax1.grid(alpha=0.25)
