@@ -52,11 +52,6 @@ hoje = df_feat.iloc[[-1]]
 ontem = df_feat.iloc[[-2]] if len(df_feat) >= 2 else hoje
 
 data_ref = hoje["data"].iloc[0].strftime("%d/%m/%Y")
-horario_boia = (
-    hoje["ultima_aquisicao"].iloc[0]
-    if "ultima_aquisicao" in hoje.columns and pd.notna(hoje["ultima_aquisicao"].iloc[0])
-    else data_ref
-)
 
 tsm_atual = float(hoje["tsm"].iloc[0])
 tsm_clim = float(hoje["tsm_clim"].iloc[0])
@@ -109,6 +104,12 @@ st.divider()
 # ==========================================================
 # INDICADORES ATUAIS (OCEANO E ATMOSFERA)
 # ==========================================================
+if "ultima_aquisicao" in hoje.columns and pd.notna(hoje["ultima_aquisicao"].iloc[0]):
+    horario_boia = hoje["ultima_aquisicao"].iloc[0]
+else:
+    horario_boia = data_ref
+    st.caption(f"Debug — colunas em df_feat: {list(hoje.columns)}")
+
 st.subheader(f"Condições Atuais (Boia RJ-4 & Atmosfera) — Aquisição: {horario_boia} (BRT)")
 
 c1, c2, c3, c4 = st.columns(4)
