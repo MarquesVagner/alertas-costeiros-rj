@@ -42,14 +42,15 @@ def carregar_dados_operacionais():
 # ==========================================================
 def extrair_tabela_pulsos(df, dias=60):
     """
-    Identifica todos os pulsos de anomalia persistente (tsm_anom_lag6_mean > 0)
-    dentro dos últimos `dias` dias. Quando a anomalia de TSM termina
-    (tsm_anom_lag6_mean <= 0), o pulso é encerrado e permanece registrado na tabela.
+    Identifica todos os pulsos de anomalia positiva (tsm > tsm_clim)
+    dentro dos últimos `dias` dias. Quando a TSM observada retornar
+    a valor igual ou menor que a climatologia (tsm <= tsm_clim), o pulso
+    é encerrado e permanece registrado na tabela.
     """
     data_limite = df["data"].max() - pd.Timedelta(days=dias)
     df_janela = df[df["data"] >= data_limite].copy().reset_index(drop=True)
 
-    ativo_series = (df_janela["tsm_anom_lag6_mean"] > 0).fillna(False).values
+    ativo_series = (df_janela["tsm"] > df_janela["tsm_clim"]).fillna(False).values
     pulsos = []
     em_pulso = False
     inicio_idx = None
@@ -134,9 +135,9 @@ st.title("Monitoramento Oceânico — RJ")
 st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera)")
 
 # ==========================================================
-# STATUS DO ALARME OCEÂNICO (ENCERRA QUANDO A ANOMALIA TERMINA)
+# STATUS DO ALARME OCEÂNICO (TSM > CLIMATOLOGIA)
 # ==========================================================
-alarme_ativo = anom_6d > 0
+alarme_ativo = tsm_atual > tsm_clim
 df_pulsos = extrair_tabela_pulsos(df_feat, dias=60)
 
 st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referência: {data_ref}")
@@ -144,18 +145,18 @@ st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referên
 if alarme_ativo:
     pulso_atual = df_pulsos[df_pulsos["Status"] == "Ativo"].iloc[0]
     st.error(
-        f"🔴 **ALARME ATIVO — Anomalia Positiva Persistente na Boia RJ-4**\n\n"
+        f"🔴 **ALARME ATIVO — TSM Acima da Climatologia na Boia RJ-4**\n\n"
         f"- **Início do pulso atual:** {pulso_atual['Início']}\n"
         f"- **Duração atual:** {pulso_atual['Duração (dias)']} dia(s) consecutivo(s)\n"
-        f"- **Anomalia média (6d):** {anom_6d:+.2f} °C\n"
         f"- **TSM / Climatologia hoje:** {tsm_atual:.2f} °C vs. {tsm_clim:.2f} °C ({tsm_anom:+.2f} °C)\n"
-        f"- *O pulso permanece ativo mesmo com oscilações diárias pontuais e é encerrado automaticamente quando a anomalia de TSM deixar de existir (média 6d ≤ 0,00 °C).*"
+        f"- **Anomalia média (6d):** {anom_6d:+.2f} °C\n"
+        f"- *O pulso é encerrado automaticamente quando a TSM observada retornar a valor igual ou menor que a climatologia (≤ {tsm_clim:.2f} °C).*"
     )
 else:
     st.success(
-        f"🟢 **SEM ALARME — Anomalia de TSM Encerrada**\n\n"
-        f"- **Anomalia média (6d):** {anom_6d:+.2f} °C\n"
-        f"- **TSM / Climatologia hoje:** {tsm_atual:.2f} °C vs. {tsm_clim:.2f} °C ({tsm_anom:+.2f} °C)"
+        f"🟢 **SEM ALARME — TSM Igual ou Menor que a Climatologia**\n\n"
+        f"- **TSM / Climatologia hoje:** {tsm_atual:.2f} °C vs. {tsm_clim:.2f} °C ({tsm_anom:+.2f} °C)\n"
+        f"- **Anomalia média (6d):** {anom_6d:+.2f} °C"
     )
 
 st.divider()
