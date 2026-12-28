@@ -1,4 +1,6 @@
 import pandas as pd
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
 import streamlit as st
 from coleta_rj4_operacional import (
     coletar_rj4,
@@ -6,6 +8,13 @@ from coleta_rj4_operacional import (
     carregar_climatologia,
     calcular_features_completas,
 )
+
+# Import opcional do mapa de THI (se mapa_thi.py existir no repositório)
+try:
+    from mapa_thi import coletar_thi_rmrj, gerar_figura_mapa_thi
+    TEM_MAPA_THI = True
+except Exception:
+    TEM_MAPA_THI = False
 
 # ==========================================================
 # CONFIGURAÇÃO DA PÁGINA
@@ -26,6 +35,52 @@ def carregar_dados_operacionais():
     clim_dict = carregar_climatologia()
     df_feat = calcular_features_completas(df_rj4, df_ar, clim_tsm_diaria=clim_dict)
     return df_feat
+
+
+# ==========================================================
+# FUNÇÃO PARA REGISTRAR TODOS OS PULSOS (ATIVOS E ENCERRADOS)
+# ==========================================================
+def extrair_tabela_pulsos(df):
+    """
+    Identifica todos os pulsos de anomalia persistente (tsm_anom_lag6_mean > 0).
+    Mantém registrados na tabela tanto os pulsos encerrados quanto o pulso ativo.
+    """
+    ativo_series = (df["tsm_anom_lag6_mean"] > 0).fillna(False).values
+    pulsos = []
+    em_pulso = False
+    inicio_idx = None
+
+    for i, flag in enumerate(ativo_series):
+        if flag and not em_pulso:
+            em_pulso = True
+            inicio_idx = i
+        elif not flag and em_pulso:
+            sub = df.iloc[inicio_idx:i]
+            pulsos.append({
+                "Início": sub["data"].iloc[0].strftime("%d/%m/%Y"),
+                "Fim": sub["data"].iloc[-1].strftime("%d/%m/%Y"),
+                "Duração (dias)": len(sub),
+                "Anomalia Máx. (°C)": float(sub["tsm_anom"].max()),
+                "Média 6d Máx. (°C)": float(sub["tsm_anom_lag6_mean"].max()),
+                "Status": "Encerrado",
+            })
+            em_pulso = False
+            inicio_idx = None
+
+    if em_pulso and inicio_idx is not None:
+        sub = df.iloc[inicio_idx:]
+        pulsos.append({
+            "Início": sub["data"].iloc[0].strftime("%d/%m/%Y"),
+            "Fim": "Em andamento",
+            "Duração (dias)": len(sub),
+            "Anomalia Máx. (°C)": float(sub["tsm_anom"].max()),
+            "Média 6d Máx. (°C)": float(sub["tsm_anom_lag6_mean"].max()),
+            "Status": "Ativo",
+        })
+
+    if not pulsos:
+        return pd.DataFrame()
+    return pd.DataFrame(pulsos).iloc[::-1].reset_index(drop=True)
 
 
 # ==========================================================
@@ -78,24 +133,16 @@ st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera)")
 # STATUS DO ALARME OCEÂNICO (BASEADO NA ANOMALIA PERSISTENTE)
 # ==========================================================
 alarme_ativo = anom_6d > 0
+df_pulsos = extrair_tabela_pulsos(df_feat)
 
 st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referência: {data_ref}")
 
 if alarme_ativo:
-    # Mantém o pulso contínuo enquanto a anomalia média de 6 dias permanecer > 0
-    ativos = (df_feat["tsm_anom_lag6_mean"] > 0).values
-    duracao = 0
-    for val in reversed(ativos):
-        if val:
-            duracao += 1
-        else:
-            break
-    data_inicio = df_feat.iloc[-duracao]["data"].strftime("%d/%m/%Y")
-
+    pulso_atual = df_pulsos[df_pulsos["Status"] == "Ativo"].iloc[0]
     st.error(
         f"🔴 **ALARME ATIVO — Anomalia Positiva Persistente na Boia RJ-4**\n\n"
-        f"- **Início do pulso atual:** {data_inicio}\n"
-        f"- **Duração atual:** {duracao} dia(s) consecutivo(s)\n"
+        f"- **Início do pulso atual:** {pulso_atual['Início']}\n"
+        f"- **Duração atual:** {pulso_atual['Duração (dias)']} dia(s) consecutivo(s)\n"
         f"- **Anomalia média (6d):** {anom_6d:+.2f} °C\n"
         f"- **TSM / Climatologia hoje:** {tsm_atual:.2f} °C vs. {tsm_clim:.2f} °C ({tsm_anom:+.2f} °C)\n"
         f"- *O pulso permanece ativo mesmo com oscilações diárias pontuais e só é encerrado quando a anomalia deixar de existir (média 6d ≤ 0,00 °C).*"
@@ -147,6 +194,106 @@ with c4:
         delta=f"{delta_pressao:+.2f} hPa em 24h | UR: {ur_atual:.2f}%",
         delta_color="off",
     )
+
+st.divider()
+
+# ==========================================================
+# GRÁFICOS: ANOMALIA DE TSM E THI
+# ==========================================================
+st.subheader("📈 Evolução da Anomalia de TSM e THI")
+
+col_g1, col_g2 = st.columns(2)
+
+with col_g1:
+    fig_anom, ax1 = plt.subplots(figsize=(8, 4))
+    ax1.bar(
+        df_feat["data"],
+        df_feat["tsm_anom"],
+        color=["#d62728" if v > 0 else "#1f77b4" for v in df_feat["tsm_anom"]],
+        alpha=0.45,
+        label="Anomalia diária (°C)",
+    )
+    ax1.plot(
+        df_feat["data"],
+        df_feat["tsm_anom_lag6_mean"],
+        color="#ff7f0e",
+        linewidth=2.2,
+        label="Média móvel 6d (°C)",
+    )
+    ax1.axhline(0, color="black", linewidth=1, linestyle="--")
+    ax1.set_title("Anomalia de TSM — Boia RJ-4")
+    ax1.set_ylabel("°C")
+    ax1.grid(True, alpha=0.25)
+    ax1.legend(loc="upper left", fontsize=8)
+    ax1.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+    fig_anom.autofmt_xdate()
+    fig_anom.tight_layout()
+    st.pyplot(fig_anom, width="stretch")
+    plt.close(fig_anom)
+
+with col_g2:
+    fig_thi, ax2 = plt.subplots(figsize=(8, 4))
+    ax2.plot(
+        df_feat["data"],
+        df_feat["thi"],
+        color="#9467bd",
+        linewidth=2.2,
+        marker="o",
+        markersize=4,
+        label="THI diário",
+    )
+    ax2.axhline(83.0, color="#d62728", linewidth=1.4, linestyle="--", label="Limiar crítico (83.00)")
+    ax2.fill_between(
+        df_feat["data"],
+        df_feat["thi"],
+        83.0,
+        where=(df_feat["thi"] >= 83.0),
+        color="#d62728",
+        alpha=0.18,
+    )
+    ax2.set_title("Índice de Desconforto Térmico (THI)")
+    ax2.set_ylabel("THI")
+    ax2.grid(True, alpha=0.25)
+    ax2.legend(loc="upper left", fontsize=8)
+    ax2.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+    fig_thi.autofmt_xdate()
+    fig_thi.tight_layout()
+    st.pyplot(fig_thi, width="stretch")
+    plt.close(fig_thi)
+
+# ==========================================================
+# MAPA ESPACIAL DE THI (SE DISPONÍVEL)
+# ==========================================================
+if TEM_MAPA_THI:
+    with st.expander("🗺️ Mapa Espacial de THI (RMRJ)", expanded=False):
+        try:
+            with st.spinner("Gerando mapa de THI..."):
+                dados_thi = coletar_thi_rmrj()
+                fig_mapa = gerar_figura_mapa_thi(dados_thi)
+                st.pyplot(fig_mapa, width="stretch")
+                plt.close(fig_mapa)
+        except Exception as e:
+            st.warning(f"Não foi possível gerar o mapa de THI agora: {e}")
+
+st.divider()
+
+# ==========================================================
+# TABELA DE PULSOS REGISTRADOS (ATIVOS E ENCERRADOS)
+# ==========================================================
+st.subheader("🧾 Registro de Pulsos de Anomalia (Ativos e Encerrados)")
+
+if not df_pulsos.empty:
+    st.dataframe(
+        df_pulsos,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Anomalia Máx. (°C)": st.column_config.NumberColumn("Anomalia Máx. (°C)", format="%.2f"),
+            "Média 6d Máx. (°C)": st.column_config.NumberColumn("Média 6d Máx. (°C)", format="%.2f"),
+        },
+    )
+else:
+    st.info("Nenhum pulso de anomalia positiva registrado no período.")
 
 st.divider()
 
