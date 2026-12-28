@@ -68,6 +68,11 @@ def coletar_rj4(dias=30):
     # Filtro físico para descartar spikes irreais
     df.loc[(df["tsm"] < 14.0) | (df["tsm"] > 30.0), "tsm"] = np.nan
 
+    # Diagnóstico das últimas 10 leituras brutas recebidas da API
+    print("\n=== ÚLTIMAS 10 LEITURAS BRUTAS DA API (RJ-4) ===")
+    cols_debug = [c for c in ["dt_utc", "data", "Avg_W_Tmp1", "Avg_W_Tmp2", "tsm"] if c in df.columns]
+    print(df[cols_debug].tail(10).to_string(index=False))
+
     # Remove linhas sem TSM válida para garantir que "last" pegue sempre um número real
     df_tsm_valido = df.dropna(subset=["tsm"]).copy()
 
@@ -178,7 +183,10 @@ if __name__ == "__main__":
     print("1) Coletando TSM em tempo real da boia SiMCosta RJ-4 (ID 12)...")
     df_rj4 = coletar_rj4(dias=30)
 
-    print("2) Coletando variáveis atmosféricas (fallback Open-Meteo)...")
+    print("\n=== ÚLTIMOS 5 DIAS CONSOLIDADOS DA BOIA (df_rj4) ===")
+    print(df_rj4.tail(5).to_string(index=False))
+
+    print("\n2) Coletando variáveis atmosféricas (fallback Open-Meteo)...")
     df_ar = coletar_ar_openmeteo(dias=35)
 
     print(f"3) Carregando climatologia real ({ARQUIVO_CLIMATOLOGIA})...")
