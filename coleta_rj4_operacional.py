@@ -85,10 +85,18 @@ def coletar_rj4(dias=30):
     ).reset_index()
 
     # Usa a ÚLTIMA LEITURA válida da boia em cada dia como TSM oficial do painel
+    # e salva o dia e horário exato de aquisição
     tsm_diaria = df_tsm_valido.groupby("data").agg(
         tsm=("tsm", "last"),
+        ultima_aquisicao=("dt_utc", "last"),
         n_obs=("tsm", "count"),
     ).reset_index()
+
+    tsm_diaria["ultima_aquisicao"] = (
+        tsm_diaria["ultima_aquisicao"]
+        .dt.tz_convert("America/Sao_Paulo")
+        .dt.strftime("%d/%m/%Y %H:%M")
+    )
 
     diario = pd.merge(diario, tsm_diaria, on="data", how="inner")
     diario = diario[diario["n_obs"] >= 1].copy()
@@ -196,7 +204,7 @@ if __name__ == "__main__":
 
     print(f"\nTotal de dias prontos: {len(df_feat)}")
     colunas_exibir = [
-        "data", "tsm", "tsm_clim", "tsm_anom",
+        "data", "ultima_aquisicao", "tsm", "tsm_clim", "tsm_anom",
         "tsm_anom_lag6_mean", "thi", "vpd_mar_ar", "pressao"
     ]
     print("\nÚltimos 5 dias prontos (USANDO ÚLTIMA LEITURA DA BOIA):")
