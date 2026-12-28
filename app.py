@@ -1,4 +1,7 @@
+import io
+import numpy as np
 import pandas as pd
+import requests
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import streamlit as st
@@ -24,6 +27,70 @@ st.set_page_config(
     page_icon="🌊",
     layout="wide",
 )
+
+# ==========================================================
+# FUNÇÕES AUXILIARES DE EXPORTAÇÃO (PNG / CSV)
+# ==========================================================
+def fig_para_png_bytes(fig, dpi=300):
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def df_para_csv_bytes(df):
+    return df.to_csv(index=False, sep=";", decimal=",", float_format="%.2f").encode("utf-8-sig")
+
+
+# ==========================================================
+# FUNÇÕES AUXILIARES DE VENTO
+# ==========================================================
+def graus_para_cardeal(graus):
+    if pd.isna(graus):
+        return "—"
+    setores = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+               "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
+    idx = int((float(graus) + 11.25) // 22.5) % 16
+    return setores[idx]
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def coletar_ventos_openmeteo(lat=-22.86, lon=-43.41, dias=60):
+    url = (
+        "https://api.open-meteo.com/v1/forecast"
+        f"?latitude={lat}&longitude={lon}"
+        "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m"
+        f"&past_days={dias}&forecast_days=1"
+        "&wind_speed_unit=kmh"
+        "&timezone=America%2FSao_Paulo"
+    )
+    resp = requests.get(url, timeout=20)
+    resp.raise_for_status()
+    dados = resp.json()["hourly"]
+
+    df = pd.DataFrame(dados)
+    df["time"] = pd.to_datetime(df["time"])
+    df["data"] = df["time"].dt.normalize()
+
+    # Converte direção para componentes u/v para média vetorial diária
+    rad = np.deg2rad(df["wind_direction_10m"])
+    df["u"] = -df["wind_speed_10m"] * np.sin(rad)
+    df["v"] = -df["wind_speed_10m"] * np.cos(rad)
+
+    diario = df.groupby("data").agg(
+        vento_med_kmh=("wind_speed_10m", "mean"),
+        vento_max_kmh=("wind_speed_10m", "max"),
+        rajada_max_kmh=("wind_gusts_10m", "max"),
+        u_mean=("u", "mean"),
+        v_mean=("v", "mean"),
+    ).reset_index()
+
+    dir_med = (np.rad2deg(np.arctan2(-diario["u_mean"], -diario["v_mean"])) + 360) % 360
+    diario["vento_dir_graus"] = dir_med
+    diario["vento_dir_cardeal"] = diario["vento_dir_graus"].apply(graus_para_cardeal)
+
+    return diario.drop(columns=["u_mean", "v_mean"]).sort_values("data").reset_index(drop=True)
+
 
 # ==========================================================
 # CACHE DE COLETA (30 MINUTOS) — ÚLTIMOS 60 DIAS
@@ -103,6 +170,10 @@ st.sidebar.caption("Cache automático: 30 minutos.")
 # ==========================================================
 with st.spinner("Coletando dados dos últimos 60 dias da Boia SiMCosta RJ-4 e Open-Meteo..."):
     df_feat = carregar_dados_operacionais()
+    try:
+        df_ventos = coletar_ventos_openmeteo(dias=60)
+    except Exception:
+        df_ventos = pd.DataFrame()
 
 if df_feat.empty:
     st.error("Não foi possível carregar dados da boia RJ-4 no momento.")
@@ -112,6 +183,7 @@ hoje = df_feat.iloc[[-1]]
 ontem = df_feat.iloc[[-2]] if len(df_feat) >= 2 else hoje
 
 data_ref = hoje["data"].iloc[0].strftime("%d/%m/%Y")
+data_tag = hoje["data"].iloc[0].strftime("%Y%m%d")
 horario_boia = (
     hoje["ultima_aquisicao"].iloc[0]
     if "ultima_aquisicao" in hoje.columns and pd.notna(hoje["ultima_aquisicao"].iloc[0])
@@ -132,7 +204,7 @@ ur_atual = float(hoje["ur"].iloc[0])
 # CABEÇALHO
 # ==========================================================
 st.title("Monitoramento Oceânico — RJ")
-st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera)")
+st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera e Ventos)")
 
 # ==========================================================
 # STATUS DO ALARME OCEÂNICO (TSM > CLIMATOLOGIA)
@@ -234,6 +306,12 @@ with col_g1:
     fig_anom.autofmt_xdate()
     fig_anom.tight_layout()
     st.pyplot(fig_anom, width="stretch")
+    st.download_button(
+        label="📥 Baixar Gráfico — Anomalia de TSM (PNG)",
+        data=fig_para_png_bytes(fig_anom),
+        file_name=f"grafico_anomalia_tsm_rj4_{data_tag}.png",
+        mime="image/png",
+    )
     plt.close(fig_anom)
 
 with col_g2:
@@ -264,6 +342,12 @@ with col_g2:
     fig_thi.autofmt_xdate()
     fig_thi.tight_layout()
     st.pyplot(fig_thi, width="stretch")
+    st.download_button(
+        label="📥 Baixar Gráfico — THI (PNG)",
+        data=fig_para_png_bytes(fig_thi),
+        file_name=f"grafico_thi_rj4_{data_tag}.png",
+        mime="image/png",
+    )
     plt.close(fig_thi)
 
 st.divider()
@@ -279,11 +363,108 @@ if TEM_MAPA_THI:
             dados_thi = coletar_thi_rmrj()
             fig_mapa = gerar_figura_mapa_thi(dados_thi)
             st.pyplot(fig_mapa, width="stretch")
+            st.download_button(
+                label="📥 Baixar Mapa Espacial de THI (PNG)",
+                data=fig_para_png_bytes(fig_mapa),
+                file_name=f"mapa_thi_rmrj_{data_tag}.png",
+                mime="image/png",
+            )
             plt.close(fig_mapa)
     except Exception as e:
         st.warning(f"Não foi possível gerar o mapa de THI agora: {e}")
 else:
     st.info("Módulo `mapa_thi.py` não encontrado neste repositório.")
+
+st.divider()
+
+# ==========================================================
+# JANELA DOS VENTOS (ÚLTIMOS 60 DIAS — OPEN-METEO)
+# ==========================================================
+st.subheader("🌬️ Janela dos Ventos (Últimos 60 dias)")
+
+if not df_ventos.empty:
+    v_hoje = df_ventos.iloc[-1]
+    v1, v2, v3, v4 = st.columns(4)
+    with v1:
+        st.metric("Vento Médio (hoje)", f"{v_hoje['vento_med_kmh']:.2f} km/h")
+    with v2:
+        st.metric("Vento Máximo (hoje)", f"{v_hoje['vento_max_kmh']:.2f} km/h")
+    with v3:
+        st.metric("Rajada Máxima (hoje)", f"{v_hoje['rajada_max_kmh']:.2f} km/h")
+    with v4:
+        st.metric(
+            "Direção Predominante",
+            f"{v_hoje['vento_dir_cardeal']}",
+            delta=f"{v_hoje['vento_dir_graus']:.2f}°",
+            delta_color="off",
+        )
+
+    fig_v, ax_v = plt.subplots(figsize=(10, 3.6))
+    ax_v.plot(
+        df_ventos["data"],
+        df_ventos["vento_med_kmh"],
+        color="#1f77b4",
+        linewidth=2.0,
+        label="Vento médio (km/h)",
+    )
+    ax_v.plot(
+        df_ventos["data"],
+        df_ventos["rajada_max_kmh"],
+        color="#d62728",
+        linewidth=1.5,
+        linestyle="--",
+        alpha=0.85,
+        label="Rajada máxima (km/h)",
+    )
+    ax_v.fill_between(
+        df_ventos["data"],
+        df_ventos["vento_med_kmh"],
+        df_ventos["rajada_max_kmh"],
+        color="#d62728",
+        alpha=0.08,
+    )
+    ax_v.set_title("Intensidade do Vento e Rajadas — Referência RJ-4")
+    ax_v.set_ylabel("km/h")
+    ax_v.grid(True, alpha=0.25)
+    ax_v.legend(loc="upper left", fontsize=8)
+    ax_v.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+    fig_v.autofmt_xdate()
+    fig_v.tight_layout()
+    st.pyplot(fig_v, width="stretch")
+    st.download_button(
+        label="📥 Baixar Gráfico — Ventos e Rajadas (PNG)",
+        data=fig_para_png_bytes(fig_v),
+        file_name=f"grafico_ventos_rj4_{data_tag}.png",
+        mime="image/png",
+    )
+    plt.close(fig_v)
+
+    df_v_exibir = df_ventos.tail(10).sort_values("data", ascending=False).copy()
+    df_v_exibir["data"] = df_v_exibir["data"].dt.strftime("%d/%m/%Y")
+    st.dataframe(
+        df_v_exibir,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "data": "Data",
+            "vento_med_kmh": st.column_config.NumberColumn("Vento Médio (km/h)", format="%.2f"),
+            "vento_max_kmh": st.column_config.NumberColumn("Vento Máx. (km/h)", format="%.2f"),
+            "rajada_max_kmh": st.column_config.NumberColumn("Rajada Máx. (km/h)", format="%.2f"),
+            "vento_dir_graus": st.column_config.NumberColumn("Direção (°)", format="%.2f"),
+            "vento_dir_cardeal": "Setor",
+        },
+    )
+
+    df_v_csv = df_ventos.sort_values("data", ascending=False).copy()
+    df_v_csv["data"] = df_v_csv["data"].dt.strftime("%d/%m/%Y")
+    st.download_button(
+        label="📥 Baixar Tabela de Ventos — 60 dias (CSV)",
+        data=df_para_csv_bytes(df_v_csv),
+        file_name=f"ventos_rj4_60d_{data_tag}.csv",
+        mime="text/csv",
+    )
+else:
+    st.info("Não foi possível carregar os dados de vento no momento.")
 
 st.divider()
 
@@ -301,6 +482,12 @@ if not df_pulsos.empty:
             "Anomalia Máx. (°C)": st.column_config.NumberColumn("Anomalia Máx. (°C)", format="%.2f"),
             "Média 6d Máx. (°C)": st.column_config.NumberColumn("Média 6d Máx. (°C)", format="%.2f"),
         },
+    )
+    st.download_button(
+        label="📥 Baixar Registro de Alarmes / Pulsos — 60 dias (CSV)",
+        data=df_para_csv_bytes(df_pulsos),
+        file_name=f"registro_pulsos_rj4_60d_{data_tag}.csv",
+        mime="text/csv",
     )
 else:
     st.info("Nenhum pulso de anomalia positiva registrado nos últimos 60 dias.")
@@ -344,10 +531,11 @@ st.dataframe(
     },
 )
 
-csv_bytes = df_feat.to_csv(index=False, sep=";", decimal=",", float_format="%.2f").encode("utf-8-sig")
+df_hist_csv = df_feat.sort_values("data", ascending=False).copy()
+df_hist_csv["data"] = df_hist_csv["data"].dt.strftime("%d/%m/%Y")
 st.download_button(
-    label="📥 Baixar histórico completo — 60 dias (CSV)",
-    data=csv_bytes,
-    file_name="historico_rj4_operacional_60d.csv",
+    label="📥 Baixar Histórico Completo — 60 dias (CSV)",
+    data=df_para_csv_bytes(df_hist_csv),
+    file_name=f"historico_rj4_operacional_60d_{data_tag}.csv",
     mime="text/csv",
 )
