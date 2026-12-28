@@ -53,6 +53,7 @@ def coletar_rj4(dias=30):
     df = pd.DataFrame(dados)
     df["dt_utc"] = pd.to_datetime(df["timestamp"], utc=True, errors="coerce")
     df["data"] = df["dt_utc"].dt.tz_convert("America/Sao_Paulo").dt.date
+    df = df.sort_values("dt_utc").reset_index(drop=True)
 
     for col in PARAMETROS:
         if col in df.columns:
@@ -63,10 +64,13 @@ def coletar_rj4(dias=30):
         if "Avg_W_Tmp2" in df.columns
         else df["Avg_W_Tmp1"]
     )
-    df.loc[(df["tsm"] < 14.0) | (df["tsm"] > 34.0), "tsm"] = np.nan
+
+    # Filtro mais rígido para evitar spikes irreais na RJ-4
+    df.loc[(df["tsm"] < 14.0) | (df["tsm"] > 30.0), "tsm"] = np.nan
 
     diario = df.groupby("data").agg(
-        tsm=("tsm", "mean"),
+        tsm=("tsm", "median"),      # Mediana diária (imune a spikes)
+        tsm_ultima=("tsm", "last"), # Última leitura válida (bate com o site)
         tmax=("Avg_Air_Tmp", "max"),
         tmed=("Avg_Air_Tmp", "mean"),
         ur=("Avg_Hmt", "mean"),
@@ -188,8 +192,8 @@ if __name__ == "__main__":
 
     print(f"\nTotal de dias prontos: {len(df_feat)}")
     colunas_exibir = [
-        "data", "tsm", "tsm_clim", "tsm_anom", "tsm_anom_lag6_mean",
-        "tsm_anom_lag14_mean", "thi", "vpd_mar_ar", "pressao"
+        "data", "tsm", "tsm_ultima", "tsm_clim", "tsm_anom",
+        "tsm_anom_lag6_mean", "thi", "vpd_mar_ar", "pressao"
     ]
     print("\nÚltimos 5 dias prontos para o modelo (COM CLIMATOLOGIA REAL):")
     print(df_feat[colunas_exibir].tail(5).to_string(index=False))
