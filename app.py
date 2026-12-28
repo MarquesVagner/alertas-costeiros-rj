@@ -1,7 +1,6 @@
 import io
 import numpy as np
 import pandas as pd
-import requests
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import streamlit as st
@@ -43,53 +42,55 @@ def df_para_csv_bytes(df):
 
 
 # ==========================================================
-# FUNÇÕES AUXILIARES DE VENTO
+# CLASSIFICAÇÃO DAS JANELAS DE EVENTOS (TESE — D0 + CAP. 2, 3 E 6)
 # ==========================================================
-def graus_para_cardeal(graus):
-    if pd.isna(graus):
+def classificar_janela_tese(dia_evento):
+    if dia_evento < 0:
+        return "Sem Pulso Ativo"
+    elif dia_evento == 0:
+        return "D0 (Disparo do Alarme — Início da Anomalia)"
+    elif 1 <= dia_evento <= 3:
+        return "D+1 a D+3 (Chuva Imediata ≥ 30 mm)"
+    elif 4 <= dia_evento <= 6:
+        return "D+4 a D+6 (Chuva Semanal / Lag -6)"
+    elif 7 <= dia_evento <= 10:
+        return "D+7 a D+10 (Transição)"
+    elif 11 <= dia_evento <= 20:
+        return "D+11 a D+20 (Calor Saturado THI ≥ 83)"
+    else:
+        return "> D+20 (Pós-Janela / Persistente)"
+
+
+def formatar_rotulo_dia(dia_evento):
+    if dia_evento < 0:
         return "—"
-    setores = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-               "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
-    idx = int((float(graus) + 11.25) // 22.5) % 16
-    return setores[idx]
+    elif dia_evento == 0:
+        return "D0"
+    else:
+        return f"D+{dia_evento}"
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def coletar_ventos_openmeteo(lat=-22.86, lon=-43.41, dias=60):
-    url = (
-        "https://api.open-meteo.com/v1/forecast"
-        f"?latitude={lat}&longitude={lon}"
-        "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m"
-        f"&past_days={dias}&forecast_days=1"
-        "&wind_speed_unit=kmh"
-        "&timezone=America%2FSao_Paulo"
-    )
-    resp = requests.get(url, timeout=20)
-    resp.raise_for_status()
-    dados = resp.json()["hourly"]
+def calcular_serie_eventos(df):
+    """
+    Calcula o dia sequencial do pulso começando em D0 no primeiro dia
+    em que tsm > tsm_clim. Quando tsm <= tsm_clim, o pulso é encerrado (-1).
+    """
+    df_out = df.copy().sort_values("data").reset_index(drop=True)
+    ativos = (df_out["tsm"] > df_out["tsm_clim"]).fillna(False).values
 
-    df = pd.DataFrame(dados)
-    df["time"] = pd.to_datetime(df["time"])
-    df["data"] = df["time"].dt.normalize()
+    dias_evento = []
+    contador = -1
+    for flag in ativos:
+        if flag:
+            contador = 0 if contador < 0 else contador + 1
+        else:
+            contador = -1
+        dias_evento.append(contador)
 
-    # Converte direção para componentes u/v para média vetorial diária
-    rad = np.deg2rad(df["wind_direction_10m"])
-    df["u"] = -df["wind_speed_10m"] * np.sin(rad)
-    df["v"] = -df["wind_speed_10m"] * np.cos(rad)
-
-    diario = df.groupby("data").agg(
-        vento_med_kmh=("wind_speed_10m", "mean"),
-        vento_max_kmh=("wind_speed_10m", "max"),
-        rajada_max_kmh=("wind_gusts_10m", "max"),
-        u_mean=("u", "mean"),
-        v_mean=("v", "mean"),
-    ).reset_index()
-
-    dir_med = (np.rad2deg(np.arctan2(-diario["u_mean"], -diario["v_mean"])) + 360) % 360
-    diario["vento_dir_graus"] = dir_med
-    diario["vento_dir_cardeal"] = diario["vento_dir_graus"].apply(graus_para_cardeal)
-
-    return diario.drop(columns=["u_mean", "v_mean"]).sort_values("data").reset_index(drop=True)
+    df_out["dia_evento"] = dias_evento
+    df_out["dia_rotulo"] = [formatar_rotulo_dia(d) for d in dias_evento]
+    df_out["janela_tese"] = [classificar_janela_tese(d) for d in dias_evento]
+    return df_out
 
 
 # ==========================================================
@@ -110,9 +111,9 @@ def carregar_dados_operacionais():
 def extrair_tabela_pulsos(df, dias=60):
     """
     Identifica todos os pulsos de anomalia positiva (tsm > tsm_clim)
-    dentro dos últimos `dias` dias. Quando a TSM observada retornar
-    a valor igual ou menor que a climatologia (tsm <= tsm_clim), o pulso
-    é encerrado e permanece registrado na tabela.
+    dentro dos últimos `dias` dias, com início em D0. Quando a TSM
+    observada retornar a valor igual ou menor que a climatologia
+    (tsm <= tsm_clim), o pulso é encerrado e permanece registrado na tabela.
     """
     data_limite = df["data"].max() - pd.Timedelta(days=dias)
     df_janela = df[df["data"] >= data_limite].copy().reset_index(drop=True)
@@ -128,10 +129,13 @@ def extrair_tabela_pulsos(df, dias=60):
             inicio_idx = i
         elif not flag and em_pulso:
             sub = df_janela.iloc[inicio_idx:i]
+            ultimo_d = len(sub) - 1  # D0 = primeiro dia, D+(n-1) = último dia
             pulsos.append({
-                "Início": sub["data"].iloc[0].strftime("%d/%m/%Y"),
+                "Início (D0)": sub["data"].iloc[0].strftime("%d/%m/%Y"),
                 "Fim": sub["data"].iloc[-1].strftime("%d/%m/%Y"),
                 "Duração (dias)": len(sub),
+                "Último Dia (D+)": formatar_rotulo_dia(ultimo_d),
+                "Janela Atingida": classificar_janela_tese(ultimo_d),
                 "Anomalia Máx. (°C)": float(sub["tsm_anom"].max()),
                 "Média 6d Máx. (°C)": float(sub["tsm_anom_lag6_mean"].max()),
                 "Status": "Encerrado",
@@ -141,10 +145,13 @@ def extrair_tabela_pulsos(df, dias=60):
 
     if em_pulso and inicio_idx is not None:
         sub = df_janela.iloc[inicio_idx:]
+        ultimo_d = len(sub) - 1
         pulsos.append({
-            "Início": sub["data"].iloc[0].strftime("%d/%m/%Y"),
+            "Início (D0)": sub["data"].iloc[0].strftime("%d/%m/%Y"),
             "Fim": "Em andamento",
             "Duração (dias)": len(sub),
+            "Último Dia (D+)": formatar_rotulo_dia(ultimo_d),
+            "Janela Atingida": classificar_janela_tese(ultimo_d),
             "Anomalia Máx. (°C)": float(sub["tsm_anom"].max()),
             "Média 6d Máx. (°C)": float(sub["tsm_anom_lag6_mean"].max()),
             "Status": "Ativo",
@@ -170,14 +177,12 @@ st.sidebar.caption("Cache automático: 30 minutos.")
 # ==========================================================
 with st.spinner("Coletando dados dos últimos 60 dias da Boia SiMCosta RJ-4 e Open-Meteo..."):
     df_feat = carregar_dados_operacionais()
-    try:
-        df_ventos = coletar_ventos_openmeteo(dias=60)
-    except Exception:
-        df_ventos = pd.DataFrame()
 
 if df_feat.empty:
     st.error("Não foi possível carregar dados da boia RJ-4 no momento.")
     st.stop()
+
+df_feat = calcular_serie_eventos(df_feat)
 
 hoje = df_feat.iloc[[-1]]
 ontem = df_feat.iloc[[-2]] if len(df_feat) >= 2 else hoje
@@ -199,15 +204,18 @@ pressao_atual = float(hoje["pressao"].iloc[0])
 pressao_ontem = float(ontem["pressao"].iloc[0])
 delta_pressao = pressao_atual - pressao_ontem
 ur_atual = float(hoje["ur"].iloc[0])
+dia_evento_atual = int(hoje["dia_evento"].iloc[0])
+dia_rotulo_atual = hoje["dia_rotulo"].iloc[0]
+janela_atual = hoje["janela_tese"].iloc[0]
 
 # ==========================================================
 # CABEÇALHO
 # ==========================================================
 st.title("Monitoramento Oceânico — RJ")
-st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera e Ventos)")
+st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera) — Baseado nos Capítulos 2, 3 e 6 da Tese")
 
 # ==========================================================
-# STATUS DO ALARME OCEÂNICO (TSM > CLIMATOLOGIA)
+# STATUS DO ALARME OCEÂNICO (DISPARO EM D0: TSM > CLIMATOLOGIA)
 # ==========================================================
 alarme_ativo = tsm_atual > tsm_clim
 df_pulsos = extrair_tabela_pulsos(df_feat, dias=60)
@@ -218,11 +226,11 @@ if alarme_ativo:
     pulso_atual = df_pulsos[df_pulsos["Status"] == "Ativo"].iloc[0]
     st.error(
         f"🔴 **ALARME ATIVO — TSM Acima da Climatologia na Boia RJ-4**\n\n"
-        f"- **Início do pulso atual:** {pulso_atual['Início']}\n"
-        f"- **Duração atual:** {pulso_atual['Duração (dias)']} dia(s) consecutivo(s)\n"
+        f"- **Disparo do alarme (D0):** {pulso_atual['Início (D0)']}\n"
+        f"- **Dia / Janela operacional:** **{dia_rotulo_atual}** — **{janela_atual}**\n"
         f"- **TSM / Climatologia hoje:** {tsm_atual:.2f} °C vs. {tsm_clim:.2f} °C ({tsm_anom:+.2f} °C)\n"
         f"- **Anomalia média (6d):** {anom_6d:+.2f} °C\n"
-        f"- *O pulso é encerrado automaticamente quando a TSM observada retornar a valor igual ou menor que a climatologia (≤ {tsm_clim:.2f} °C).*"
+        f"- *O pulso inicia em **D0** (primeiro dia com TSM > climatologia) e é encerrado automaticamente quando a TSM observada retornar a valor igual ou menor que a climatologia (≤ {tsm_clim:.2f} °C).*"
     )
 else:
     st.success(
@@ -271,6 +279,75 @@ with c4:
         delta=f"{delta_pressao:+.2f} hPa em 24h | UR: {ur_atual:.2f}%",
         delta_color="off",
     )
+
+st.divider()
+
+# ==========================================================
+# JANELA DE EVENTOS — TESE (D0, D+1–D+3, D+4–D+6, TRANSIÇÃO D+7–D+10, D+11–D+20)
+# ==========================================================
+st.subheader("⏱️ Janela de Eventos — Antecedência Operacional (Tese)")
+
+j0, j1, j2, j3, j4 = st.columns(5)
+with j0:
+    ativo_j0 = "🔴 DISPARO" if dia_evento_atual == 0 else ("Concluído" if dia_evento_atual > 0 else "Inativo")
+    st.metric("D0 (Alarme)", ativo_j0, delta="1º dia TSM > Clim.", delta_color="off")
+with j1:
+    ativo_j1 = "🟠 ATIVA" if 1 <= dia_evento_atual <= 3 else "Inativa"
+    st.metric("D+1–D+3 (Chuva Imed.)", ativo_j1, delta="≥ 30,0 mm/d (p ≥ 0,45)", delta_color="off")
+with j2:
+    ativo_j2 = "🟡 ATIVA" if 4 <= dia_evento_atual <= 6 else "Inativa"
+    st.metric("D+4–D+6 (Chuva Sem.)", ativo_j2, delta="Lag -6 | p ≥ 0,40", delta_color="off")
+with j3:
+    ativo_j3 = "🔵 ATIVA" if 7 <= dia_evento_atual <= 10 else "Inativa"
+    st.metric("D+7–D+10 (Transição)", ativo_j3, delta="Inércia evaporativa", delta_color="off")
+with j4:
+    ativo_j4 = "🔴 ATIVA" if dia_evento_atual >= 11 else "Inativa"
+    st.metric("D+11–D+20 (Calor Sat.)", ativo_j4, delta="THI ≥ 83 (p ≥ 0,45)", delta_color="off")
+
+fig_ev, ax_ev = plt.subplots(figsize=(10, 3.8))
+ax_ev.axhspan(1, 3, color="#e67e22", alpha=0.18, label="D+1–D+3 (Chuva Imediata)")
+ax_ev.axhspan(4, 6, color="#f1c40f", alpha=0.18, label="D+4–D+6 (Chuva Semanal / Lag -6)")
+ax_ev.axhspan(7, 10, color="#3498db", alpha=0.16, label="D+7–D+10 (Transição)")
+ax_ev.axhspan(11, 20, color="#e74c3c", alpha=0.18, label="D+11–D+20 (Calor Saturado)")
+
+serie_plot = df_feat["dia_evento"].clip(lower=0)
+ax_ev.step(
+    df_feat["data"],
+    serie_plot,
+    where="post",
+    color="#2c3e50",
+    linewidth=2.0,
+    label="Dia do pulso (D0, D+)",
+)
+# Destaca os dias de disparo D0 com marcador vermelho
+df_d0 = df_feat[df_feat["dia_evento"] == 0]
+if not df_d0.empty:
+    ax_ev.scatter(
+        df_d0["data"],
+        [0] * len(df_d0),
+        color="#d62728",
+        s=55,
+        zorder=5,
+        label="D0 (Disparo do Alarme)",
+    )
+
+ymax = max(21, int(serie_plot.max()) + 2)
+ax_ev.set_ylim(-0.6, ymax)
+ax_ev.set_title("Progressão dos Pulsos de TSM a partir de D0 nas Janelas da Tese (Últimos 60 dias)")
+ax_ev.set_ylabel("Dia do pulso (D0, D+)")
+ax_ev.grid(True, alpha=0.25)
+ax_ev.legend(loc="upper left", fontsize=8, ncol=3)
+ax_ev.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+fig_ev.autofmt_xdate()
+fig_ev.tight_layout()
+st.pyplot(fig_ev, width="stretch")
+st.download_button(
+    label="📥 Baixar Gráfico — Janela de Eventos (PNG)",
+    data=fig_para_png_bytes(fig_ev),
+    file_name=f"grafico_janela_eventos_rj4_{data_tag}.png",
+    mime="image/png",
+)
+plt.close(fig_ev)
 
 st.divider()
 
@@ -378,97 +455,6 @@ else:
 st.divider()
 
 # ==========================================================
-# JANELA DOS VENTOS (ÚLTIMOS 60 DIAS — OPEN-METEO)
-# ==========================================================
-st.subheader("🌬️ Janela dos Ventos (Últimos 60 dias)")
-
-if not df_ventos.empty:
-    v_hoje = df_ventos.iloc[-1]
-    v1, v2, v3, v4 = st.columns(4)
-    with v1:
-        st.metric("Vento Médio (hoje)", f"{v_hoje['vento_med_kmh']:.2f} km/h")
-    with v2:
-        st.metric("Vento Máximo (hoje)", f"{v_hoje['vento_max_kmh']:.2f} km/h")
-    with v3:
-        st.metric("Rajada Máxima (hoje)", f"{v_hoje['rajada_max_kmh']:.2f} km/h")
-    with v4:
-        st.metric(
-            "Direção Predominante",
-            f"{v_hoje['vento_dir_cardeal']}",
-            delta=f"{v_hoje['vento_dir_graus']:.2f}°",
-            delta_color="off",
-        )
-
-    fig_v, ax_v = plt.subplots(figsize=(10, 3.6))
-    ax_v.plot(
-        df_ventos["data"],
-        df_ventos["vento_med_kmh"],
-        color="#1f77b4",
-        linewidth=2.0,
-        label="Vento médio (km/h)",
-    )
-    ax_v.plot(
-        df_ventos["data"],
-        df_ventos["rajada_max_kmh"],
-        color="#d62728",
-        linewidth=1.5,
-        linestyle="--",
-        alpha=0.85,
-        label="Rajada máxima (km/h)",
-    )
-    ax_v.fill_between(
-        df_ventos["data"],
-        df_ventos["vento_med_kmh"],
-        df_ventos["rajada_max_kmh"],
-        color="#d62728",
-        alpha=0.08,
-    )
-    ax_v.set_title("Intensidade do Vento e Rajadas — Referência RJ-4")
-    ax_v.set_ylabel("km/h")
-    ax_v.grid(True, alpha=0.25)
-    ax_v.legend(loc="upper left", fontsize=8)
-    ax_v.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
-    fig_v.autofmt_xdate()
-    fig_v.tight_layout()
-    st.pyplot(fig_v, width="stretch")
-    st.download_button(
-        label="📥 Baixar Gráfico — Ventos e Rajadas (PNG)",
-        data=fig_para_png_bytes(fig_v),
-        file_name=f"grafico_ventos_rj4_{data_tag}.png",
-        mime="image/png",
-    )
-    plt.close(fig_v)
-
-    df_v_exibir = df_ventos.tail(10).sort_values("data", ascending=False).copy()
-    df_v_exibir["data"] = df_v_exibir["data"].dt.strftime("%d/%m/%Y")
-    st.dataframe(
-        df_v_exibir,
-        width="stretch",
-        hide_index=True,
-        column_config={
-            "data": "Data",
-            "vento_med_kmh": st.column_config.NumberColumn("Vento Médio (km/h)", format="%.2f"),
-            "vento_max_kmh": st.column_config.NumberColumn("Vento Máx. (km/h)", format="%.2f"),
-            "rajada_max_kmh": st.column_config.NumberColumn("Rajada Máx. (km/h)", format="%.2f"),
-            "vento_dir_graus": st.column_config.NumberColumn("Direção (°)", format="%.2f"),
-            "vento_dir_cardeal": "Setor",
-        },
-    )
-
-    df_v_csv = df_ventos.sort_values("data", ascending=False).copy()
-    df_v_csv["data"] = df_v_csv["data"].dt.strftime("%d/%m/%Y")
-    st.download_button(
-        label="📥 Baixar Tabela de Ventos — 60 dias (CSV)",
-        data=df_para_csv_bytes(df_v_csv),
-        file_name=f"ventos_rj4_60d_{data_tag}.csv",
-        mime="text/csv",
-    )
-else:
-    st.info("Não foi possível carregar os dados de vento no momento.")
-
-st.divider()
-
-# ==========================================================
 # TABELA DE PULSOS REGISTRADOS (ÚLTIMOS 60 DIAS)
 # ==========================================================
 st.subheader("🧾 Registro de Alarmes / Pulsos de Anomalia (Últimos 60 dias)")
@@ -502,6 +488,8 @@ st.subheader("📋 Histórico Recente (Últimos 10 dias)")
 colunas_tabela = [
     "data",
     "ultima_aquisicao",
+    "dia_rotulo",
+    "janela_tese",
     "tsm",
     "tsm_clim",
     "tsm_anom",
@@ -521,6 +509,8 @@ st.dataframe(
     column_config={
         "data": "Data",
         "ultima_aquisicao": "Aquisição (BRT)",
+        "dia_rotulo": "Dia (D0/D+)",
+        "janela_tese": "Janela (Tese)",
         "tsm": st.column_config.NumberColumn("TSM (°C)", format="%.2f"),
         "tsm_clim": st.column_config.NumberColumn("Climatologia (°C)", format="%.2f"),
         "tsm_anom": st.column_config.NumberColumn("Anomalia (°C)", format="%.2f"),
