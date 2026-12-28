@@ -75,14 +75,15 @@ st.title("Monitoramento Oceânico — RJ")
 st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera)")
 
 # ==========================================================
-# STATUS DO ALARME OCEÂNICO
+# STATUS DO ALARME OCEÂNICO (BASEADO NA ANOMALIA PERSISTENTE)
 # ==========================================================
-alarme_ativo = tsm_atual > tsm_clim
+alarme_ativo = anom_6d > 0
 
 st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referência: {data_ref}")
 
 if alarme_ativo:
-    ativos = (df_feat["tsm"] > df_feat["tsm_clim"]).values
+    # Mantém o pulso contínuo enquanto a anomalia média de 6 dias permanecer > 0
+    ativos = (df_feat["tsm_anom_lag6_mean"] > 0).values
     duracao = 0
     for val in reversed(ativos):
         if val:
@@ -92,15 +93,17 @@ if alarme_ativo:
     data_inicio = df_feat.iloc[-duracao]["data"].strftime("%d/%m/%Y")
 
     st.error(
-        f"🔴 **ALARME ATIVO — TSM Acima da Climatologia na Boia RJ-4**\n\n"
+        f"🔴 **ALARME ATIVO — Anomalia Positiva Persistente na Boia RJ-4**\n\n"
         f"- **Início do pulso atual:** {data_inicio}\n"
         f"- **Duração atual:** {duracao} dia(s) consecutivo(s)\n"
+        f"- **Anomalia média (6d):** {anom_6d:+.2f} °C\n"
         f"- **TSM / Climatologia hoje:** {tsm_atual:.2f} °C vs. {tsm_clim:.2f} °C ({tsm_anom:+.2f} °C)\n"
-        f"- *O acompanhamento é encerrado automaticamente quando a TSM observada retornar a valor igual ou abaixo da climatologia.*"
+        f"- *O pulso permanece ativo mesmo com oscilações diárias pontuais e só é encerrado quando a anomalia deixar de existir (média 6d ≤ 0,00 °C).*"
     )
 else:
     st.success(
-        f"🟢 **SEM ALARME — TSM Dentro ou Abaixo da Climatologia**\n\n"
+        f"🟢 **SEM ALARME — Anomalia Positiva Encerrada**\n\n"
+        f"- **Anomalia média (6d):** {anom_6d:+.2f} °C\n"
         f"- **TSM / Climatologia hoje:** {tsm_atual:.2f} °C vs. {tsm_clim:.2f} °C ({tsm_anom:+.2f} °C)"
     )
 
@@ -132,16 +135,16 @@ with c2:
 with c3:
     st.metric(
         label="THI (Calor Saturado)",
-        value=f"{thi_atual:.1f}",
-        delta="Limiar crítico: 83",
+        value=f"{thi_atual:.2f}",
+        delta="Limiar crítico: 83.00",
         delta_color="off",
     )
 
 with c4:
     st.metric(
         label="Pressão Atmosférica",
-        value=f"{pressao_atual:.1f} hPa",
-        delta=f"{delta_pressao:+.1f} hPa em 24h | UR: {ur_atual:.0f}%",
+        value=f"{pressao_atual:.2f} hPa",
+        delta=f"{delta_pressao:+.2f} hPa em 24h | UR: {ur_atual:.2f}%",
         delta_color="off",
     )
 
@@ -167,9 +170,24 @@ cols_existentes = [c for c in colunas_tabela if c in df_feat.columns]
 df_exibir = df_feat[cols_existentes].tail(10).sort_values("data", ascending=False).copy()
 df_exibir["data"] = df_exibir["data"].dt.strftime("%d/%m/%Y")
 
-st.dataframe(df_exibir, width="stretch", hide_index=True)
+st.dataframe(
+    df_exibir,
+    width="stretch",
+    hide_index=True,
+    column_config={
+        "data": "Data",
+        "ultima_aquisicao": "Aquisição (BRT)",
+        "tsm": st.column_config.NumberColumn("TSM (°C)", format="%.2f"),
+        "tsm_clim": st.column_config.NumberColumn("Climatologia (°C)", format="%.2f"),
+        "tsm_anom": st.column_config.NumberColumn("Anomalia (°C)", format="%.2f"),
+        "tsm_anom_lag6_mean": st.column_config.NumberColumn("Média 6d (°C)", format="%.2f"),
+        "thi": st.column_config.NumberColumn("THI", format="%.2f"),
+        "pressao": st.column_config.NumberColumn("Pressão (hPa)", format="%.2f"),
+        "ur": st.column_config.NumberColumn("Umidade (%)", format="%.2f%%"),
+    },
+)
 
-csv_bytes = df_feat.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+csv_bytes = df_feat.to_csv(index=False, sep=";", decimal=",", float_format="%.2f").encode("utf-8-sig")
 st.download_button(
     label="📥 Baixar histórico completo (CSV)",
     data=csv_bytes,
