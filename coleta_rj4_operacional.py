@@ -65,21 +65,28 @@ def coletar_rj4(dias=30):
         else df["Avg_W_Tmp1"]
     )
 
-    # Filtro mais rígido para evitar spikes irreais na RJ-4
+    # Filtro físico para descartar spikes irreais
     df.loc[(df["tsm"] < 14.0) | (df["tsm"] > 30.0), "tsm"] = np.nan
 
+    # Remove linhas sem TSM válida para garantir que "last" pegue sempre um número real
+    df_tsm_valido = df.dropna(subset=["tsm"]).copy()
+
     diario = df.groupby("data").agg(
-        tsm=("tsm", "median"),      # Mediana diária (imune a spikes)
-        tsm_ultima=("tsm", "last"), # Última leitura válida (bate com o site)
         tmax=("Avg_Air_Tmp", "max"),
         tmed=("Avg_Air_Tmp", "mean"),
         ur=("Avg_Hmt", "mean"),
         td=("Avg_Dew", "mean"),
         pressao=("Avg_Air_Press", "mean"),
+    ).reset_index()
+
+    # Usa a ÚLTIMA LEITURA válida da boia em cada dia como TSM oficial do painel
+    tsm_diaria = df_tsm_valido.groupby("data").agg(
+        tsm=("tsm", "last"),
         n_obs=("tsm", "count"),
     ).reset_index()
 
-    diario = diario[diario["n_obs"] >= 12].copy()
+    diario = pd.merge(diario, tsm_diaria, on="data", how="inner")
+    diario = diario[diario["n_obs"] >= 1].copy()
     diario["data"] = pd.to_datetime(diario["data"])
     return diario.sort_values("data").reset_index(drop=True)
 
@@ -87,10 +94,6 @@ def coletar_rj4(dias=30):
 # 2. FALLBACK ATMOSFÉRICO (OPEN-METEO — SEM TOKEN)
 # ==========================================================
 def coletar_ar_openmeteo(lat=-22.86, lon=-43.41, dias=35):
-    """
-    Busca T2m, UR e Pressão em tempo real (Vila Militar/RMRJ) via Open-Meteo
-    para preencher automaticamente quando os sensores de ar da RJ-4 estiverem offline.
-    """
     url = (
         "https://api.open-meteo.com/v1/forecast"
         f"?latitude={lat}&longitude={lon}"
@@ -112,7 +115,6 @@ def coletar_ar_openmeteo(lat=-22.86, lon=-43.41, dias=35):
         pressao_om=("surface_pressure", "mean"),
     ).reset_index()
 
-    # Calcula ponto de orvalho (Magnus-Tetens)
     a, b = 17.27, 237.7
     ur_safe = diario["ur_om"].clip(1, 100)
     gamma = np.log(ur_safe / 100.0) + (a * diario["tmed_om"]) / (b + diario["tmed_om"])
@@ -133,7 +135,6 @@ def carregar_climatologia(caminho=ARQUIVO_CLIMATOLOGIA):
 def calcular_features_completas(df_rj4, df_ar, clim_tsm_diaria):
     df = pd.merge(df_rj4, df_ar, on="data", how="left").sort_values("data").reset_index(drop=True)
 
-    # Preenche apenas o que estiver NaN na boia com os dados do Open-Meteo
     df["tmax"] = df["tmax"].combine_first(df["tmax_om"])
     df["tmed"] = df["tmed"].combine_first(df["tmed_om"])
     df["ur"] = df["ur"].combine_first(df["ur_om"])
@@ -147,29 +148,24 @@ def calcular_features_completas(df_rj4, df_ar, clim_tsm_diaria):
         df["tsm_clim"] = clim_tsm_diaria
     df["tsm_anom"] = df["tsm"] - df["tsm_clim"]
 
-    # Lags oceânicos
     df["tsm_anom_lag3_mean"] = df["tsm_anom"].rolling(3, min_periods=1).mean()
     df["tsm_anom_lag6_mean"] = df["tsm_anom"].rolling(6, min_periods=1).mean()
     df["tsm_anom_lag14_mean"] = df["tsm_anom"].rolling(14, min_periods=1).mean()
     df["tsm_anom_lag21_mean"] = df["tsm_anom"].rolling(21, min_periods=1).mean()
     df["tsm_tend_3d"] = df["tsm_anom"].diff(3)
 
-    # Índice de Temperatura e Umidade (Thom, 1959)
     df["thi"] = df["tmax"] + 0.36 * df["td"] + 41.5
     df["t_menos_td"] = df["tmed"] - df["td"]
 
-    # Interface Ar-Mar (VPD e dT)
     es_mar = 6.112 * np.exp((17.67 * df["tsm"]) / (df["tsm"] + 243.5))
     ea_ar = 6.112 * np.exp((17.67 * df["td"]) / (df["td"] + 243.5))
     df["vpd_mar_ar"] = es_mar - ea_ar
     df["dt_mar_ar"] = df["tsm"] - df["tmed"]
 
-    # Tendências 24 h
     df["t_tend_24h"] = df["tmed"].diff(1)
     df["td_tend_24h"] = df["td"].diff(1)
     df["ur_tend_24h"] = df["ur"].diff(1)
 
-    # Sazonalidade cíclica
     df["doy_sin"] = np.sin(2 * np.pi * df["doy"] / 365.25)
     df["doy_cos"] = np.cos(2 * np.pi * df["doy"] / 365.25)
 
@@ -192,8 +188,8 @@ if __name__ == "__main__":
 
     print(f"\nTotal de dias prontos: {len(df_feat)}")
     colunas_exibir = [
-        "data", "tsm", "tsm_ultima", "tsm_clim", "tsm_anom",
+        "data", "tsm", "tsm_clim", "tsm_anom",
         "tsm_anom_lag6_mean", "thi", "vpd_mar_ar", "pressao"
     ]
-    print("\nÚltimos 5 dias prontos para o modelo (COM CLIMATOLOGIA REAL):")
+    print("\nÚltimos 5 dias prontos (USANDO ÚLTIMA LEITURA DA BOIA):")
     print(df_feat[colunas_exibir].tail(5).to_string(index=False))
