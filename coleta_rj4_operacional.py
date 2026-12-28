@@ -1,4 +1,3 @@
-import os
 import pandas as pd
 import streamlit as st
 from coleta_rj4_operacional import (
@@ -83,7 +82,6 @@ alarme_ativo = tsm_atual > tsm_clim
 st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referência: {data_ref}")
 
 if alarme_ativo:
-    # Calcula duração consecutiva do pulso atual
     ativos = (df_feat["tsm"] > df_feat["tsm_clim"]).values
     duracao = 0
     for val in reversed(ativos):
