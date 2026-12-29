@@ -162,9 +162,17 @@ def gerar_figura_mapa_thi(df_thi, limiar_thi=83.0):
     grid_thi = rbf(pontos_grade).reshape(grid_lon.shape)
     grid_thi = gaussian_filter(grid_thi, sigma=2.0)
 
-    # Uma cor discreta para cada unidade inteira (70 a 100)
+    # Uma cor bem distinta para cada unidade inteira (70 a 100 = 30 faixas)
     niveis = np.arange(70, 101, 1)
-    cmap_discreto = plt.get_cmap("YlOrRd", len(niveis) - 1)
+    cores_distintas = [
+        "#08306b", "#08519c", "#2171b5", "#4292c6", "#6baed6",  # 70–74 (azuis)
+        "#006d77", "#00a896", "#2ec4b6", "#52b788", "#95d5b2",  # 75–79 (ciano/verde)
+        "#d9ed92", "#fee08b", "#f4a261", "#e63946", "#800f2f",  # 80–84 (amarelo/laranja/vermelho/vinho)
+        "#ff006e", "#b5179e", "#7209b7", "#560bad", "#3a0ca3",  # 85–89 (magenta/roxo)
+        "#240046", "#5a189a", "#9d4edd", "#c77dff", "#ff758f",  # 90–94
+        "#ff4d6d", "#c9184a", "#a4133c", "#590d22", "#2b0510",  # 95–99
+    ]
+    cmap_discreto = mcolors.ListedColormap(cores_distintas)
     norm = mcolors.BoundaryNorm(niveis, ncolors=cmap_discreto.N)
 
     cs = ax.contourf(
