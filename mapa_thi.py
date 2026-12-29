@@ -162,15 +162,40 @@ def gerar_figura_mapa_thi(df_thi, limiar_thi=83.0):
     grid_thi = rbf(pontos_grade).reshape(grid_lon.shape)
     grid_thi = gaussian_filter(grid_thi, sigma=2.0)
 
-    # Uma cor bem distinta para cada unidade inteira (70 a 100 = 30 faixas)
+    # Uma cor TOTALMENTE diferente para cada unidade inteira (70 a 100 = 30 faixas)
+    # Sem repetir e sem colocar tons parecidos lado a lado
     niveis = np.arange(70, 101, 1)
     cores_distintas = [
-        "#08306b", "#08519c", "#2171b5", "#4292c6", "#6baed6",  # 70–74 (azuis)
-        "#006d77", "#00a896", "#2ec4b6", "#52b788", "#95d5b2",  # 75–79 (ciano/verde)
-        "#d9ed92", "#fee08b", "#f4a261", "#e63946", "#800f2f",  # 80–84 (amarelo/laranja/vermelho/vinho)
-        "#ff006e", "#b5179e", "#7209b7", "#560bad", "#3a0ca3",  # 85–89 (magenta/roxo)
-        "#240046", "#5a189a", "#9d4edd", "#c77dff", "#ff758f",  # 90–94
-        "#ff4d6d", "#c9184a", "#a4133c", "#590d22", "#2b0510",  # 95–99
+        "#003f5c",  # 70 - Azul petróleo escuro
+        "#488f31",  # 71 - Verde folha
+        "#ffd166",  # 72 - Amarelo ouro
+        "#f77f00",  # 73 - Laranja vivo
+        "#d62828",  # 74 - Vermelho puro
+        "#6a00f4",  # 75 - Violeta
+        "#00bbf9",  # 76 - Azul ciano brilhante
+        "#8d5524",  # 77 - Marrom médio
+        "#aacc00",  # 78 - Verde limão
+        "#ff007f",  # 79 - Rosa choque (magenta)
+        "#2a9d8f",  # 80 - Verde-água / turquesa
+        "#ffbe0b",  # 81 - Amarelo canário forte
+        "#fb5607",  # 82 - Laranja avermelhado
+        "#c1121f",  # 83 - Vermelho carmim (Limiar Crítico!)
+        "#1d3557",  # 84 - Azul marinho
+        "#70e000",  # 85 - Verde neon
+        "#b5179e",  # 86 - Roxo magenta
+        "#9c6644",  # 87 - Caramelo / ocre escuro
+        "#3a86ff",  # 88 - Azul royal
+        "#e07a5f",  # 89 - Salmão / terracota
+        "#582f0e",  # 90 - Marrom café
+        "#00f5d4",  # 91 - Ciano neon
+        "#ff006e",  # 92 - Pink vibrante
+        "#80b918",  # 93 - Verde oliva claro
+        "#3c096c",  # 94 - Roxo berinjela escuro
+        "#f4a261",  # 95 - Pêssego / laranja claro
+        "#457b9d",  # 96 - Azul aço
+        "#590d22",  # 97 - Vinho quase preto
+        "#9b5de5",  # 98 - Lavanda vibrante
+        "#1b1b1e",  # 99 - Preto grafite
     ]
     cmap_discreto = mcolors.ListedColormap(cores_distintas)
     norm = mcolors.BoundaryNorm(niveis, ncolors=cmap_discreto.N)
