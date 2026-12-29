@@ -4,6 +4,7 @@ import requests
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+import matplotlib.colors as mcolors
 import matplotlib.patches as mpatches
 import cartopy.crs as ccrs
 import cartopy.feature as cf
@@ -32,10 +33,10 @@ PONTOS_RJ = [
     {"nome": "São Gonçalo",     "lat": -22.826, "lon": -43.053},
 ]
 
-# Deslocamentos (dlon, dlat) sem sobreposição (incluindo ajuste Bangu/Campo Grande)
+# Deslocamentos (dlon, dlat) sem sobreposição
 OFFSETS_LABEL = {
     "Nova Iguaçu":     (-0.085,  0.045),
-    "Belford Roxo":    (-0.025,  0.068),
+    "Belford Roxo":    (-0.025,  0.085),
     "Duque de Caxias": ( 0.050,  0.058),
     "Ilha do Gov.":    ( 0.095,  0.025),
     "São Gonçalo":     ( 0.085,  0.025),
@@ -47,7 +48,7 @@ OFFSETS_LABEL = {
     "Recreio":         (-0.045, -0.048),
     "Bangu":           (-0.015,  0.045),
     "Campo Grande":    (-0.055,  0.030),
-    "Santa Cruz":      (-0.020,  0.038),
+    "Santa Cruz":      (-0.065,  0.038),
 }
 
 INDICES_RMRJ = [
@@ -161,11 +162,16 @@ def gerar_figura_mapa_thi(df_thi, limiar_thi=83.0):
     grid_thi = rbf(pontos_grade).reshape(grid_lon.shape)
     grid_thi = gaussian_filter(grid_thi, sigma=2.0)
 
-    niveis = np.linspace(70, 92, 100)
+    # Uma cor discreta para cada unidade inteira (70 a 100)
+    niveis = np.arange(70, 101, 1)
+    cmap_discreto = plt.get_cmap("YlOrRd", len(niveis) - 1)
+    norm = mcolors.BoundaryNorm(niveis, ncolors=cmap_discreto.N)
+
     cs = ax.contourf(
         grid_lon, grid_lat, grid_thi,
         levels=niveis,
-        cmap="YlOrRd",
+        cmap=cmap_discreto,
+        norm=norm,
         alpha=0.88,
         extend="both",
         transform=ccrs.PlateCarree(),
@@ -183,15 +189,23 @@ def gerar_figura_mapa_thi(df_thi, limiar_thi=83.0):
 
     ax.add_geometries(geoms_rmrj, ccrs.PlateCarree(), edgecolor='black', facecolor='none', linewidth=0.8, zorder=5)
 
-    cbar = plt.colorbar(cs, ax=ax, orientation='vertical', pad=0.03, shrink=0.82)
+    # Barra de cores: muda de 1 em 1, ticks de 1 em 1, rótulos de 5 em 5
+    cbar = plt.colorbar(
+        cs, ax=ax,
+        orientation='vertical',
+        pad=0.03,
+        shrink=0.82,
+        ticks=niveis,
+    )
+    cbar.set_ticklabels([str(int(v)) if v % 5 == 0 else "" for v in niveis])
     cbar.set_label(f'THI (Limiar crítico = {limiar_thi:.0f})', fontsize=12, fontweight='bold')
 
     for _, row in df_thi.iterrows():
-        cor = '#8b0000' if row['thi'] >= limiar_thi else '#1e8449'
+        cor = cmap_discreto(norm(row['thi']))
         ax.plot(
             row['lon'], row['lat'], 'o',
-            color=cor, markeredgecolor='white',
-            markersize=6.5, transform=ccrs.PlateCarree(), zorder=6
+            color=cor, markeredgecolor='black', markeredgewidth=0.6,
+            markersize=7.0, transform=ccrs.PlateCarree(), zorder=6
         )
 
         dx, dy = OFFSETS_LABEL.get(row['nome'], (0.0, 0.025))
