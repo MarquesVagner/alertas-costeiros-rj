@@ -1,4 +1,5 @@
 import io
+import importlib
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -11,9 +12,12 @@ from coleta_rj4_operacional import (
     calcular_features_completas,
 )
 
-# Import opcional do mapa de THI (se mapa_thi.py existir no repositório)
+# Import opcional do mapa de THI (com reload para garantir a versão mais recente)
 try:
-    from mapa_thi import coletar_thi_rmrj, gerar_figura_mapa_thi
+    import mapa_thi
+    importlib.reload(mapa_thi)
+    coletar_thi_rmrj = mapa_thi.coletar_thi_rmrj
+    gerar_figura_mapa_thi = mapa_thi.gerar_figura_mapa_thi
     TEM_MAPA_THI = True
 except Exception:
     TEM_MAPA_THI = False
