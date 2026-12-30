@@ -162,42 +162,21 @@ def gerar_figura_mapa_thi(df_thi, limiar_thi=83.0):
     grid_thi = rbf(pontos_grade).reshape(grid_lon.shape)
     grid_thi = gaussian_filter(grid_thi, sigma=2.0)
 
-    # Uma cor TOTALMENTE diferente para cada unidade inteira (70 a 100 = 30 faixas)
-    # Sem repetir e sem colocar tons parecidos lado a lado
+    # Gradiente por família de cor (70 a 100 = 30 faixas discretas de 1 em 1)
     niveis = np.arange(70, 101, 1)
-    cores_distintas = [
-        "#003f5c",  # 70 - Azul petróleo escuro
-        "#488f31",  # 71 - Verde folha
-        "#ffd166",  # 72 - Amarelo ouro
-        "#f77f00",  # 73 - Laranja vivo
-        "#d62828",  # 74 - Vermelho puro
-        "#6a00f4",  # 75 - Violeta
-        "#00bbf9",  # 76 - Azul ciano brilhante
-        "#8d5524",  # 77 - Marrom médio
-        "#aacc00",  # 78 - Verde limão
-        "#ff007f",  # 79 - Rosa choque (magenta)
-        "#2a9d8f",  # 80 - Verde-água / turquesa
-        "#ffbe0b",  # 81 - Amarelo canário forte
-        "#fb5607",  # 82 - Laranja avermelhado
-        "#c1121f",  # 83 - Vermelho carmim (Limiar Crítico!)
-        "#1d3557",  # 84 - Azul marinho
-        "#70e000",  # 85 - Verde neon
-        "#b5179e",  # 86 - Roxo magenta
-        "#9c6644",  # 87 - Caramelo / ocre escuro
-        "#3a86ff",  # 88 - Azul royal
-        "#e07a5f",  # 89 - Salmão / terracota
-        "#582f0e",  # 90 - Marrom café
-        "#00f5d4",  # 91 - Ciano neon
-        "#ff006e",  # 92 - Pink vibrante
-        "#80b918",  # 93 - Verde oliva claro
-        "#3c096c",  # 94 - Roxo berinjela escuro
-        "#f4a261",  # 95 - Pêssego / laranja claro
-        "#457b9d",  # 96 - Azul aço
-        "#590d22",  # 97 - Vinho quase preto
-        "#9b5de5",  # 98 - Lavanda vibrante
-        "#1b1b1e",  # 99 - Preto grafite
+    cores_familias = [
+        # 70 a 75 (6 faixas) — Família Verde (claro → escuro)
+        "#d8f3dc", "#b7e4c7", "#95d5b2", "#74c69d", "#40916c", "#1b4332",
+        # 76 a 80 (5 faixas) — Família Laranja (claro → escuro)
+        "#ffe5b4", "#ffc971", "#ffa200", "#ff7b00", "#d95d00",
+        # 81 a 85 (5 faixas) — Família Vermelho (claro → escuro)
+        "#ffadad", "#ff6b6b", "#e63946", "#b5171e", "#780000",
+        # 86 a 99 (14 faixas) — Família Cinza → Preto (claro → preto absoluto)
+        "#e0e0e0", "#cccccc", "#b8b8b8", "#a3a3a3", "#8f8f8f",
+        "#7a7a7a", "#666666", "#525252", "#404040", "#303030",
+        "#242424", "#1a1a1a", "#0f0f0f", "#000000",
     ]
-    cmap_discreto = mcolors.ListedColormap(cores_distintas)
+    cmap_discreto = mcolors.ListedColormap(cores_familias)
     norm = mcolors.BoundaryNorm(niveis, ncolors=cmap_discreto.N)
 
     cs = ax.contourf(
