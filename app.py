@@ -71,7 +71,7 @@ def atualizar_e_obter_historico_maximas(df_atual):
 
     df_novo["data_str"] = df_novo["data"].dt.strftime("%d/%m/%Y")
 
-    # Promove as máximas reais do dia (oceano e atmosfera) para o CSV
+    # Promove as máximas reais do dia (oceano e atmosfera) para o CSV e tabela visual
     for col_destino, col_max in [
         ("tsm", "tsm_max"),
         ("tsm_anom", "tsm_anom_max"),
@@ -572,7 +572,9 @@ st.divider()
 # ==========================================================
 # SÉRIE RECENTE E EXPORTAÇÃO CSV (SOMENTE DIAS FECHADOS — MÁXIMAS DO DIA)
 # ==========================================================
-st.subheader("📋 Histórico Recente (Últimos 10 dias)")
+st.subheader("📋 Histórico Recente (Últimos 10 dias — Máximas Consolidadas)")
+
+df_hist_csv = atualizar_e_obter_historico_maximas(df_feat)
 
 colunas_tabela = [
     "data",
@@ -587,9 +589,8 @@ colunas_tabela = [
     "pressao",
     "ur",
 ]
-cols_existentes = [c for c in colunas_tabela if c in df_feat.columns]
-df_exibir = df_feat[cols_existentes].tail(10).sort_values("data", ascending=False).copy()
-df_exibir["data"] = df_exibir["data"].dt.strftime("%d/%m/%Y")
+cols_existentes = [c for c in colunas_tabela if c in df_hist_csv.columns]
+df_exibir = df_hist_csv[cols_existentes].head(10).copy()
 
 st.dataframe(
     df_exibir,
@@ -600,17 +601,15 @@ st.dataframe(
         "ultima_aquisicao": "Aquisição (BRT)",
         "dia_rotulo": "Dia (D0/D+)",
         "janela_tese": "Janela (Tese)",
-        "tsm": st.column_config.NumberColumn("TSM (°C)", format="%.2f"),
+        "tsm": st.column_config.NumberColumn("TSM Máx. (°C)", format="%.2f"),
         "tsm_clim": st.column_config.NumberColumn("Climatologia (°C)", format="%.2f"),
-        "tsm_anom": st.column_config.NumberColumn("Anomalia (°C)", format="%.2f"),
+        "tsm_anom": st.column_config.NumberColumn("Anomalia Máx. (°C)", format="%.2f"),
         "tsm_anom_lag6_mean": st.column_config.NumberColumn("Média 6d (°C)", format="%.2f"),
-        "thi": st.column_config.NumberColumn("THI", format="%.2f"),
-        "pressao": st.column_config.NumberColumn("Pressão (hPa)", format="%.2f"),
-        "ur": st.column_config.NumberColumn("Umidade (%)", format="%.2f%%"),
+        "thi": st.column_config.NumberColumn("THI Máx.", format="%.2f"),
+        "pressao": st.column_config.NumberColumn("Pressão Máx. (hPa)", format="%.2f"),
+        "ur": st.column_config.NumberColumn("Umidade Máx. (%)", format="%.2f%%"),
     },
 )
-
-df_hist_csv = atualizar_e_obter_historico_maximas(df_feat)
 
 st.download_button(
     label="📥 Baixar Histórico Completo — 60 dias (CSV)",
