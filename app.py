@@ -425,4 +425,250 @@ ymax = max(21, int(serie_plot.max()) + 2)
 ax_ev.set_ylim(-0.6, ymax)
 ax_ev.set_title("Progressão dos Pulsos de TSM a partir de D0 nas Janelas da Tese (Últimos 60 dias)")
 ax_ev.set_ylabel("Dia do pulso (D0, D+)")
-ax_ev.grid(True, alpha=0.2
+ax_ev.grid(True, alpha=0.25)
+ax_ev.legend(loc="upper left", fontsize=8, ncol=3)
+ax_ev.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+fig_ev.autofmt_xdate()
+fig_ev.tight_layout()
+st.pyplot(fig_ev, width="stretch")
+st.download_button(
+    label="📥 Baixar Gráfico — Janela de Eventos (PNG)",
+    data=fig_para_png_bytes(fig_ev),
+    file_name=f"grafico_janela_eventos_rj4_{data_tag}.png",
+    mime="image/png",
+)
+plt.close(fig_ev)
+
+st.divider()
+
+# ==========================================================
+# GRÁFICOS: ANOMALIA DE TSM E THI (ÚLTIMOS 60 DIAS)
+# ==========================================================
+st.subheader("📈 Evolução da Anomalia de TSM e THI (Últimos 60 dias)")
+
+col_g1, col_g2 = st.columns(2)
+
+with col_g1:
+    fig_anom, ax1 = plt.subplots(figsize=(8, 4))
+    ax1.bar(
+        df_feat["data"],
+        df_feat["tsm_anom"],
+        color=["#d62728" if v > 0 else "#1f77b4" for v in df_feat["tsm_anom"]],
+        alpha=0.45,
+        label="Anomalia diária (°C)",
+    )
+    ax1.plot(
+        df_feat["data"],
+        df_feat["tsm_anom_lag6_mean"],
+        color="#ff7f0e",
+        linewidth=2.2,
+        label="Média móvel 6d (°C)",
+    )
+    ax1.axhline(0, color="black", linewidth=1, linestyle="--")
+    ax1.set_title("Anomalia de TSM — Boia RJ-4")
+    ax1.set_ylabel("°C")
+    ax1.grid(True, alpha=0.25)
+    ax1.legend(loc="upper left", fontsize=8)
+    ax1.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+    fig_anom.autofmt_xdate()
+    fig_anom.tight_layout()
+    st.pyplot(fig_anom, width="stretch")
+    st.download_button(
+        label="📥 Baixar Gráfico — Anomalia de TSM (PNG)",
+        data=fig_para_png_bytes(fig_anom),
+        file_name=f"grafico_anomalia_tsm_rj4_{data_tag}.png",
+        mime="image/png",
+    )
+    plt.close(fig_anom)
+
+with col_g2:
+    fig_thi, ax2 = plt.subplots(figsize=(8, 4))
+    ax2.plot(
+        df_feat["data"],
+        df_feat["thi"],
+        color="#9467bd",
+        linewidth=2.2,
+        marker="o",
+        markersize=3.5,
+        label="THI diário",
+    )
+    ax2.axhline(83.0, color="#d62728", linewidth=1.4, linestyle="--", label="Limiar crítico (83.00)")
+    ax2.fill_between(
+        df_feat["data"],
+        df_feat["thi"],
+        83.0,
+        where=(df_feat["thi"] >= 83.0),
+        color="#d62728",
+        alpha=0.18,
+    )
+    ax2.set_title("Índice de Desconforto Térmico (THI)")
+    ax2.set_ylabel("THI")
+    ax2.grid(True, alpha=0.25)
+    ax2.legend(loc="upper left", fontsize=8)
+    ax2.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+    fig_thi.autofmt_xdate()
+    fig_thi.tight_layout()
+    st.pyplot(fig_thi, width="stretch")
+    st.download_button(
+        label="📥 Baixar Gráfico — THI (PNG)",
+        data=fig_para_png_bytes(fig_thi),
+        file_name=f"grafico_thi_rj4_{data_tag}.png",
+        mime="image/png",
+    )
+    plt.close(fig_thi)
+
+st.divider()
+
+# ==========================================================
+# MAPA ESPACIAL DE THI — AUTOMÁTICO + PERSONALIZADO
+# ==========================================================
+st.subheader("🗺️ Mapa Espacial de THI (RMRJ)")
+
+if TEM_MAPA_THI:
+    try:
+        with st.spinner("Gerando mapa de THI..."):
+            dados_thi = coletar_thi_rmrj()
+            fig_mapa = gerar_figura_mapa_thi(dados_thi)
+            st.pyplot(fig_mapa, width="stretch")
+            st.download_button(
+                label="📥 Baixar Mapa Espacial de THI (PNG)",
+                data=fig_para_png_bytes(fig_mapa),
+                file_name=f"mapa_thi_rmrj_{data_tag}.png",
+                mime="image/png",
+            )
+            plt.close(fig_mapa)
+    except Exception as e:
+        st.warning(f"Não foi possível gerar o mapa de THI agora: {e}")
+
+    # ----------------------------------------------------------
+    # SEGUNDO MAPA: DATA E HORÁRIO PERSONALIZADOS (ATÉ A HORA ATUAL)
+    # ----------------------------------------------------------
+    st.markdown("### 🕰️ Gerar Segundo Mapa de THI (Data e Horário Personalizados)")
+    col_d, col_h, col_b = st.columns([2, 2, 1.5])
+
+    agora_brt = pd.Timestamp.now(tz="America/Sao_Paulo")
+    hoje_brt = agora_brt.date()
+
+    with col_d:
+        data_escolhida = st.date_input(
+            "Escolha a data:",
+            value=hoje_brt,
+            max_value=hoje_brt,
+            format="DD/MM/YYYY",
+            key="data_mapa_thi_custom",
+        )
+
+    hora_max = agora_brt.hour if data_escolhida == hoje_brt else 23
+
+    with col_h:
+        hora_escolhida = st.selectbox(
+            "Escolha o horário (BRT):",
+            options=list(range(hora_max + 1)),
+            index=hora_max,
+            format_func=lambda h: f"{h:02d}:00",
+            key="hora_mapa_thi_custom",
+        )
+    with col_b:
+        st.write("")
+        st.write("")
+        gerar_custom = st.button("🗺️ Gerar Mapa", key="btn_mapa_thi_custom")
+
+    if gerar_custom:
+        try:
+            data_str = data_escolhida.strftime("%Y-%m-%d")
+            tag_custom = f"{data_escolhida.strftime('%Y%m%d')}_{hora_escolhida:02d}h"
+            with st.spinner(
+                f"Gerando mapa de THI para {data_escolhida.strftime('%d/%m/%Y')} às {hora_escolhida:02d}:00..."
+            ):
+                dados_thi_custom = coletar_thi_rmrj_data_hora(data_str, hora_escolhida)
+                fig_mapa_custom = gerar_figura_mapa_thi(dados_thi_custom)
+                st.pyplot(fig_mapa_custom, width="stretch")
+                st.download_button(
+                    label="📥 Baixar Mapa Personalizado (PNG)",
+                    data=fig_para_png_bytes(fig_mapa_custom),
+                    file_name=f"mapa_thi_rmrj_{tag_custom}.png",
+                    mime="image/png",
+                    key="dl_mapa_thi_custom",
+                )
+                plt.close(fig_mapa_custom)
+        except Exception as e:
+            st.warning(f"Não foi possível gerar o mapa para essa data/horário: {e}")
+else:
+    st.info("Módulo `mapa_thi.py` não encontrado neste repositório.")
+
+st.divider()
+
+# ==========================================================
+# TABELA DE PULSOS REGISTRADOS (ÚLTIMOS 60 DIAS)
+# ==========================================================
+st.subheader("🧾 Registro de Alarmes / Pulsos de Anomalia (Últimos 60 dias)")
+
+if not df_pulsos.empty:
+    st.dataframe(
+        df_pulsos,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Anomalia Máx. (°C)": st.column_config.NumberColumn("Anomalia Máx. (°C)", format="%.2f"),
+            "Média 6d Máx. (°C)": st.column_config.NumberColumn("Média 6d Máx. (°C)", format="%.2f"),
+        },
+    )
+    st.download_button(
+        label="📥 Baixar Registro de Alarmes / Pulsos — 60 dias (CSV)",
+        data=df_para_csv_bytes(df_pulsos),
+        file_name=f"registro_pulsos_rj4_60d_{data_tag}.csv",
+        mime="text/csv",
+    )
+else:
+    st.info("Nenhum pulso de anomalia positiva registrado nos últimos 60 dias.")
+
+st.divider()
+
+# ==========================================================
+# SÉRIE RECENTE E EXPORTAÇÃO CSV (SOMENTE DIAS FECHADOS — MÁXIMAS DO DIA)
+# ==========================================================
+st.subheader("📋 Histórico Recente (Últimos 10 dias — Máximas Consolidadas)")
+
+df_hist_csv = atualizar_e_obter_historico_maximas(df_feat)
+
+colunas_tabela = [
+    "data",
+    "ultima_aquisicao",
+    "dia_rotulo",
+    "janela_tese",
+    "tsm",
+    "tsm_clim",
+    "tsm_anom",
+    "tsm_anom_lag6_mean",
+    "thi",
+    "pressao",
+    "ur",
+]
+cols_existentes = [c for c in colunas_tabela if c in df_hist_csv.columns]
+df_exibir = df_hist_csv[cols_existentes].head(10).copy()
+
+st.dataframe(
+    df_exibir,
+    width="stretch",
+    hide_index=True,
+    column_config={
+        "data": "Data",
+        "ultima_aquisicao": "Aquisição (BRT)",
+        "dia_rotulo": "Dia (D0/D+)",
+        "janela_tese": "Janela (Tese)",
+        "tsm": st.column_config.NumberColumn("TSM Máx. (°C)", format="%.2f"),
+        "tsm_clim": st.column_config.NumberColumn("Climatologia (°C)", format="%.2f"),
+        "tsm_anom": st.column_config.NumberColumn("Anomalia Máx. (°C)", format="%.2f"),
+        "tsm_anom_lag6_mean": st.column_config.NumberColumn("Média 6d (°C)", format="%.2f"),
+        "thi": st.column_config.NumberColumn("THI Máx.", format="%.2f"),
+        "pressao": st.column_config.NumberColumn("Pressão Máx. (hPa)", format="%.2f"),
+        "ur": st.column_config.NumberColumn("Umidade Máx. (%)", format="%.2f%%"),
+    },
+)
+
+st.download_button(
+    label="📥 Baixar Histórico Completo — 60 dias (CSV)",
+    data=df_para_csv_bytes(df_hist_csv),
+    file_name=f"historico_rj4_operacional_60d_{data_tag}.csv",
+    mime="text/csv",
+)
