@@ -26,6 +26,17 @@ try:
 except Exception:
     TEM_MAPA_THI = False
 
+# Import opcional do mapa de Pressão à Superfície
+try:
+    import mapa_pressao
+    importlib.reload(mapa_pressao)
+    coletar_pressao_rmrj = mapa_pressao.coletar_pressao_rmrj
+    coletar_pressao_rmrj_data_hora = mapa_pressao.coletar_pressao_rmrj_data_hora
+    gerar_figura_mapa_pressao = mapa_pressao.gerar_figura_mapa_pressao
+    TEM_MAPA_PRESSAO = True
+except Exception:
+    TEM_MAPA_PRESSAO = False
+
 # ==========================================================
 # CONFIGURAÇÃO DA PÁGINA
 # ==========================================================
@@ -595,6 +606,85 @@ if TEM_MAPA_THI:
             st.warning(f"Não foi possível gerar o mapa para essa data/horário: {e}")
 else:
     st.info("Módulo `mapa_thi.py` não encontrado neste repositório.")
+
+st.divider()
+
+# ==========================================================
+# MAPA ESPACIAL DE PRESSÃO À SUPERFÍCIE — AUTOMÁTICO + PERSONALIZADO
+# ==========================================================
+st.subheader("🌬️ Mapa de Pressão Atmosférica à Superfície (RMRJ)")
+
+if TEM_MAPA_PRESSAO:
+    try:
+        with st.spinner("Gerando mapa de pressão à superfície..."):
+            dados_pressao = coletar_pressao_rmrj()
+            fig_mapa_p = gerar_figura_mapa_pressao(dados_pressao)
+            st.pyplot(fig_mapa_p, width="stretch")
+            st.download_button(
+                label="📥 Baixar Mapa de Pressão à Superfície (PNG)",
+                data=fig_para_png_bytes(fig_mapa_p),
+                file_name=f"mapa_pressao_rmrj_{data_tag}.png",
+                mime="image/png",
+            )
+            plt.close(fig_mapa_p)
+    except Exception as e:
+        st.warning(f"Não foi possível gerar o mapa de pressão agora: {e}")
+
+    # ----------------------------------------------------------
+    # SEGUNDO MAPA DE PRESSÃO: DATA E HORÁRIO PERSONALIZADOS
+    # ----------------------------------------------------------
+    st.markdown("### 🕰️ Gerar Segundo Mapa de Pressão (Data e Horário Personalizados)")
+    col_dp, col_hp, col_bp = st.columns([2, 2, 1.5])
+
+    agora_brt_p = pd.Timestamp.now(tz="America/Sao_Paulo")
+    hoje_brt_p = agora_brt_p.date()
+
+    with col_dp:
+        data_escolhida_p = st.date_input(
+            "Escolha a data:",
+            value=hoje_brt_p,
+            max_value=hoje_brt_p,
+            format="DD/MM/YYYY",
+            key="data_mapa_pressao_custom",
+        )
+
+    hora_max_p = agora_brt_p.hour if data_escolhida_p == hoje_brt_p else 23
+
+    with col_hp:
+        hora_escolhida_p = st.selectbox(
+            "Escolha o horário (BRT):",
+            options=list(range(hora_max_p + 1)),
+            index=hora_max_p,
+            format_func=lambda h: f"{h:02d}:00",
+            key="hora_mapa_pressao_custom",
+        )
+    with col_bp:
+        st.write("")
+        st.write("")
+        gerar_custom_p = st.button("🗺️ Gerar Mapa", key="btn_mapa_pressao_custom")
+
+    if gerar_custom_p:
+        try:
+            data_str_p = data_escolhida_p.strftime("%Y-%m-%d")
+            tag_custom_p = f"{data_escolhida_p.strftime('%Y%m%d')}_{hora_escolhida_p:02d}h"
+            with st.spinner(
+                f"Gerando mapa de pressão para {data_escolhida_p.strftime('%d/%m/%Y')} às {hora_escolhida_p:02d}:00..."
+            ):
+                dados_p_custom = coletar_pressao_rmrj_data_hora(data_str_p, hora_escolhida_p)
+                fig_mapa_p_custom = gerar_figura_mapa_pressao(dados_p_custom)
+                st.pyplot(fig_mapa_p_custom, width="stretch")
+                st.download_button(
+                    label="📥 Baixar Mapa de Pressão Personalizado (PNG)",
+                    data=fig_para_png_bytes(fig_mapa_p_custom),
+                    file_name=f"mapa_pressao_rmrj_{tag_custom_p}.png",
+                    mime="image/png",
+                    key="dl_mapa_pressao_custom",
+                )
+                plt.close(fig_mapa_p_custom)
+        except Exception as e:
+            st.warning(f"Não foi possível gerar o mapa de pressão para essa data/horário: {e}")
+else:
+    st.info("Módulo `mapa_pressao.py` não encontrado neste repositório.")
 
 st.divider()
 
