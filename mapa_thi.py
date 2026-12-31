@@ -9,6 +9,7 @@ import matplotlib.patches as mpatches
 import cartopy.crs as ccrs
 import cartopy.feature as cf
 import cartopy.io.shapereader as shpreader
+from datetime import datetime, timedelta
 from scipy.interpolate import RBFInterpolator
 from scipy.ndimage import gaussian_filter
 from matplotlib.path import Path
@@ -63,6 +64,7 @@ def calc_thi_painel(temp_c, ur_pct):
 
 
 def coletar_thi_rmrj():
+    """Coleta a condição atual (tempo real) para o mapa automático."""
     lats = ",".join(str(p["lat"]) for p in PONTOS_RJ)
     lons = ",".join(str(p["lon"]) for p in PONTOS_RJ)
     url = (
@@ -89,6 +91,63 @@ def coletar_thi_rmrj():
             "thi": calc_thi_painel(temp, ur),
             "horario": cur["time"].replace("T", " "),
         })
+    return pd.DataFrame(linhas)
+
+
+def coletar_thi_rmrj_data_hora(data_str, hora_int):
+    """
+    Coleta temperatura e umidade horárias na Open-Meteo para uma data ('YYYY-MM-DD')
+    e hora inteira (0 a 23, horário de Brasília) específicas.
+    """
+    data_obj = datetime.strptime(data_str, "%Y-%m-%d").date()
+    hoje = datetime.now().date()
+
+    # Usa a API de previsão para datas recentes/futuras e a API de arquivo para datas mais antigas
+    if data_obj >= (hoje - timedelta(days=60)):
+        base_url = "https://api.open-meteo.com/v1/forecast"
+    else:
+        base_url = "https://archive-api.open-meteo.com/v1/archive"
+
+    lats = ",".join(str(p["lat"]) for p in PONTOS_RJ)
+    lons = ",".join(str(p["lon"]) for p in PONTOS_RJ)
+
+    url = (
+        f"{base_url}"
+        f"?latitude={lats}&longitude={lons}"
+        f"&hourly=temperature_2m,relative_humidity_2m"
+        f"&start_date={data_str}&end_date={data_str}"
+        f"&timezone=America/Sao_Paulo"
+    )
+    resp = requests.get(url, timeout=20)
+    resp.raise_for_status()
+    dados = resp.json()
+
+    if isinstance(dados, dict):
+        dados = [dados]
+
+    alvo_iso = f"{data_str}T{hora_int:02d}:00"
+    linhas = []
+
+    for p, d in zip(PONTOS_RJ, dados):
+        hourly = d.get("hourly", {})
+        tempos = hourly.get("time", [])
+        if alvo_iso not in tempos:
+            raise ValueError(f"Horário {alvo_iso} não disponível para {p['nome']}.")
+
+        idx = tempos.index(alvo_iso)
+        temp = float(hourly["temperature_2m"][idx])
+        ur = float(hourly["relative_humidity_2m"][idx])
+
+        linhas.append({
+            "nome": p["nome"],
+            "lat": p["lat"],
+            "lon": p["lon"],
+            "temp_c": temp,
+            "ur_pct": ur,
+            "thi": calc_thi_painel(temp, ur),
+            "horario": f"{data_str} {hora_int:02d}:00",
+        })
+
     return pd.DataFrame(linhas)
 
 
