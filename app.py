@@ -20,6 +20,7 @@ try:
     import mapa_thi
     importlib.reload(mapa_thi)
     coletar_thi_rmrj = mapa_thi.coletar_thi_rmrj
+    coletar_thi_rmrj_data_hora = mapa_thi.coletar_thi_rmrj_data_hora
     gerar_figura_mapa_thi = mapa_thi.gerar_figura_mapa_thi
     TEM_MAPA_THI = True
 except Exception:
@@ -519,7 +520,7 @@ with col_g2:
 st.divider()
 
 # ==========================================================
-# MAPA ESPACIAL DE THI — FIXO NA TELA
+# MAPA ESPACIAL DE THI — AUTOMÁTICO + PERSONALIZADO
 # ==========================================================
 st.subheader("🗺️ Mapa Espacial de THI (RMRJ)")
 
@@ -538,6 +539,53 @@ if TEM_MAPA_THI:
             plt.close(fig_mapa)
     except Exception as e:
         st.warning(f"Não foi possível gerar o mapa de THI agora: {e}")
+
+    # ----------------------------------------------------------
+    # SEGUNDO MAPA: DATA E HORÁRIO PERSONALIZADOS
+    # ----------------------------------------------------------
+    st.markdown("### 🕰️ Gerar Segundo Mapa de THI (Data e Horário Personalizados)")
+    col_d, col_h, col_b = st.columns([2, 2, 1.5])
+
+    with col_d:
+        data_escolhida = st.date_input(
+            "Escolha a data:",
+            value=pd.Timestamp.now(tz="America/Sao_Paulo").date(),
+            format="DD/MM/YYYY",
+            key="data_mapa_thi_custom",
+        )
+    with col_h:
+        hora_escolhida = st.selectbox(
+            "Escolha o horário (BRT):",
+            options=list(range(24)),
+            index=12,
+            format_func=lambda h: f"{h:02d}:00",
+            key="hora_mapa_thi_custom",
+        )
+    with col_b:
+        st.write("")
+        st.write("")
+        gerar_custom = st.button("🗺️ Gerar Mapa", key="btn_mapa_thi_custom")
+
+    if gerar_custom:
+        try:
+            data_str = data_escolhida.strftime("%Y-%m-%d")
+            tag_custom = f"{data_escolhida.strftime('%Y%m%d')}_{hora_escolhida:02d}h"
+            with st.spinner(
+                f"Gerando mapa de THI para {data_escolhida.strftime('%d/%m/%Y')} às {hora_escolhida:02d}:00..."
+            ):
+                dados_thi_custom = coletar_thi_rmrj_data_hora(data_str, hora_escolhida)
+                fig_mapa_custom = gerar_figura_mapa_thi(dados_thi_custom)
+                st.pyplot(fig_mapa_custom, width="stretch")
+                st.download_button(
+                    label="📥 Baixar Mapa Personalizado (PNG)",
+                    data=fig_para_png_bytes(fig_mapa_custom),
+                    file_name=f"mapa_thi_rmrj_{tag_custom}.png",
+                    mime="image/png",
+                    key="dl_mapa_thi_custom",
+                )
+                plt.close(fig_mapa_custom)
+        except Exception as e:
+            st.warning(f"Não foi possível gerar o mapa para essa data/horário: {e}")
 else:
     st.info("Módulo `mapa_thi.py` não encontrado neste repositório.")
 
