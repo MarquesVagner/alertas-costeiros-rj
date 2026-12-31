@@ -68,20 +68,25 @@ def coletar_rj4(dias=30):
     # Filtro físico para descartar spikes irreais
     df.loc[(df["tsm"] < 14.0) | (df["tsm"] > 30.0), "tsm"] = np.nan
 
-    # Remove linhas sem TSM válida para garantir que "last" pegue sempre um número real
+    # Remove linhas sem TSM válida para garantir que "last" e "max" peguem sempre números reais
     df_tsm_valido = df.dropna(subset=["tsm"]).copy()
 
+    # Médias para o painel + MÁXIMAS reais do dia para o CSV (todas as variáveis atmosféricas)
     diario = df.groupby("data").agg(
         tmax=("Avg_Air_Tmp", "max"),
         tmed=("Avg_Air_Tmp", "mean"),
         ur=("Avg_Hmt", "mean"),
+        ur_max=("Avg_Hmt", "max"),
         td=("Avg_Dew", "mean"),
+        td_max=("Avg_Dew", "max"),
         pressao=("Avg_Air_Press", "mean"),
+        pressao_max=("Avg_Air_Press", "max"),
     ).reset_index()
 
-    # Usa a ÚLTIMA LEITURA válida da boia em cada dia e salva o horário exato de aquisição
+    # Mantém "tsm" (última leitura) para o painel e adiciona "tsm_max" (máxima real do dia) para o CSV
     tsm_diaria = df_tsm_valido.groupby("data").agg(
         tsm=("tsm", "last"),
+        tsm_max=("tsm", "max"),
         ultima_aquisicao=("dt_utc", "last"),
         n_obs=("tsm", "count"),
     ).reset_index()
@@ -115,17 +120,22 @@ def coletar_ar_openmeteo(lat=-22.86, lon=-43.41, dias=35):
     df = pd.DataFrame(dados)
     df["data"] = pd.to_datetime(df["time"]).dt.normalize()
 
+    # Calcula o ponto de orvalho horário para extrair também a máxima diária real
+    a, b = 17.27, 237.7
+    ur_h = df["relative_humidity_2m"].clip(1, 100)
+    gamma_h = np.log(ur_h / 100.0) + (a * df["temperature_2m"]) / (b + df["temperature_2m"])
+    df["td_h"] = (b * gamma_h) / (a - gamma_h)
+
     diario = df.groupby("data").agg(
         tmax_om=("temperature_2m", "max"),
         tmed_om=("temperature_2m", "mean"),
         ur_om=("relative_humidity_2m", "mean"),
+        ur_om_max=("relative_humidity_2m", "max"),
         pressao_om=("surface_pressure", "mean"),
+        pressao_om_max=("surface_pressure", "max"),
+        td_om=("td_h", "mean"),
+        td_om_max=("td_h", "max"),
     ).reset_index()
-
-    a, b = 17.27, 237.7
-    ur_safe = diario["ur_om"].clip(1, 100)
-    gamma = np.log(ur_safe / 100.0) + (a * diario["tmed_om"]) / (b + diario["tmed_om"])
-    diario["td_om"] = (b * gamma) / (a - gamma)
 
     return diario
 
@@ -142,18 +152,26 @@ def carregar_climatologia(caminho=ARQUIVO_CLIMATOLOGIA):
 def calcular_features_completas(df_rj4, df_ar, clim_tsm_diaria):
     df = pd.merge(df_rj4, df_ar, on="data", how="left").sort_values("data").reset_index(drop=True)
 
+    # Valores usados pelo painel (mantidos intactos)
     df["tmax"] = df["tmax"].combine_first(df["tmax_om"])
     df["tmed"] = df["tmed"].combine_first(df["tmed_om"])
     df["ur"] = df["ur"].combine_first(df["ur_om"])
     df["td"] = df["td"].combine_first(df["td_om"])
     df["pressao"] = df["pressao"].combine_first(df["pressao_om"])
 
+    # Máximas diárias reais das variáveis atmosféricas (para o CSV)
+    df["ur_max"] = df["ur_max"].combine_first(df["ur_om_max"])
+    df["td_max"] = df["td_max"].combine_first(df["td_om_max"])
+    df["pressao_max"] = df["pressao_max"].combine_first(df["pressao_om_max"])
+
     df["doy"] = df["data"].dt.day_of_year
     if isinstance(clim_tsm_diaria, (dict, pd.Series)):
         df["tsm_clim"] = df["doy"].map(clim_tsm_diaria)
     else:
         df["tsm_clim"] = clim_tsm_diaria
+
     df["tsm_anom"] = df["tsm"] - df["tsm_clim"]
+    df["tsm_anom_max"] = df["tsm_max"] - df["tsm_clim"]
 
     df["tsm_anom_lag3_mean"] = df["tsm_anom"].rolling(3, min_periods=1).mean()
     df["tsm_anom_lag6_mean"] = df["tsm_anom"].rolling(6, min_periods=1).mean()
@@ -162,6 +180,7 @@ def calcular_features_completas(df_rj4, df_ar, clim_tsm_diaria):
     df["tsm_tend_3d"] = df["tsm_anom"].diff(3)
 
     df["thi"] = df["tmax"] + 0.36 * df["td"] + 41.5
+    df["thi_max"] = df["tmax"] + 0.36 * df["td_max"] + 41.5
     df["t_menos_td"] = df["tmed"] - df["td"]
 
     es_mar = 6.112 * np.exp((17.67 * df["tsm"]) / (df["tsm"] + 243.5))
@@ -195,8 +214,8 @@ if __name__ == "__main__":
 
     print(f"\nTotal de dias prontos: {len(df_feat)}")
     colunas_exibir = [
-        "data", "ultima_aquisicao", "tsm", "tsm_clim", "tsm_anom",
-        "tsm_anom_lag6_mean", "thi", "vpd_mar_ar", "pressao"
+        "data", "ultima_aquisicao", "tsm", "tsm_max", "tsm_anom_max",
+        "tmax", "ur_max", "td_max", "pressao_max", "thi_max"
     ]
-    print("\nÚltimos 5 dias prontos (USANDO ÚLTIMA LEITURA DA BOIA):")
+    print("\nÚltimos 5 dias prontos (MÁXIMAS DO DIA):")
     print(df_feat[colunas_exibir].tail(5).to_string(index=False))
