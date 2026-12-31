@@ -1,4 +1,5 @@
 import io
+import os
 import importlib
 import numpy as np
 import pandas as pd
@@ -43,6 +44,52 @@ def fig_para_png_bytes(fig, dpi=300):
 
 def df_para_csv_bytes(df):
     return df.to_csv(index=False, sep=";", decimal=",", float_format="%.2f").encode("utf-8-sig")
+
+
+ARQUIVO_MAXIMAS = "historico_maximas_rj4.csv"
+
+
+def atualizar_e_obter_historico_maximas(df_atual):
+    """
+    Mantém o maior valor já registrado no dia para tmax, tsm, tsm_anom e thi
+    sem alterar o df_feat exibido no painel.
+    """
+    df_novo = df_atual.copy()
+    df_novo["data_str"] = df_novo["data"].dt.strftime("%d/%m/%Y")
+
+    if os.path.exists(ARQUIVO_MAXIMAS):
+        df_salvo = pd.read_csv(ARQUIVO_MAXIMAS, sep=";", decimal=",")
+        if "data_str" not in df_salvo.columns and "data" in df_salvo.columns:
+            df_salvo["data_str"] = df_salvo["data"].astype(str)
+        df_unido = pd.concat([df_salvo, df_novo], ignore_index=True)
+
+        # Colunas onde queremos preservar sempre a MÁXIMA do dia
+        cols_max = [c for c in ["tmax", "tsm", "tsm_anom", "thi"] if c in df_unido.columns]
+        # Para as demais colunas, mantém o registro mais recente
+        cols_last = [c for c in df_unido.columns if c not in cols_max and c != "data_str"]
+
+        agg_dict = {c: "max" for c in cols_max}
+        agg_dict.update({c: "last" for c in cols_last})
+
+        df_final = df_unido.groupby("data_str", as_index=False).agg(agg_dict)
+    else:
+        df_final = df_novo
+
+    # Ordena da data mais recente para a mais antiga e salva
+    df_final["_dt_ord"] = pd.to_datetime(df_final["data_str"], format="%d/%m/%Y", errors="coerce")
+    df_final = df_final.sort_values("_dt_ord", ascending=False).drop(columns=["_dt_ord"])
+    df_final["data"] = df_final["data_str"]
+    df_final = df_final.drop(columns=["data_str"], errors="ignore")
+
+    df_final.to_csv(
+        ARQUIVO_MAXIMAS,
+        index=False,
+        sep=";",
+        decimal=",",
+        float_format="%.2f",
+        encoding="utf-8-sig",
+    )
+    return df_final
 
 
 # ==========================================================
@@ -485,7 +532,7 @@ else:
 st.divider()
 
 # ==========================================================
-# SÉRIE RECENTE E EXPORTAÇÃO CSV
+# SÉRIE RECENTE E EXPORTAÇÃO CSV (PRESERVANDO A MÁXIMA DO DIA)
 # ==========================================================
 st.subheader("📋 Histórico Recente (Últimos 10 dias)")
 
@@ -525,8 +572,8 @@ st.dataframe(
     },
 )
 
-df_hist_csv = df_feat.sort_values("data", ascending=False).copy()
-df_hist_csv["data"] = df_hist_csv["data"].dt.strftime("%d/%m/%Y")
+df_hist_csv = atualizar_e_obter_historico_maximas(df_feat)
+
 st.download_button(
     label="📥 Baixar Histórico Completo — 60 dias (CSV)",
     data=df_para_csv_bytes(df_hist_csv),
