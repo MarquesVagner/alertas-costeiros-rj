@@ -6,12 +6,14 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import streamlit as st
-from coleta_rj4_operacional import (
-    coletar_rj4,
-    coletar_ar_openmeteo,
-    carregar_climatologia,
-    calcular_features_completas,
-)
+import coleta_rj4_operacional
+
+# Garante que o Streamlit Cloud sempre carregue a versão mais recente do módulo
+importlib.reload(coleta_rj4_operacional)
+coletar_rj4 = coleta_rj4_operacional.coletar_rj4
+coletar_ar_openmeteo = coleta_rj4_operacional.coletar_ar_openmeteo
+carregar_climatologia = coleta_rj4_operacional.carregar_climatologia
+calcular_features_completas = coleta_rj4_operacional.calcular_features_completas
 
 # Import opcional do mapa de THI (com reload para garantir a versão mais recente)
 try:
@@ -51,11 +53,35 @@ ARQUIVO_MAXIMAS = "historico_maximas_rj4.csv"
 
 def atualizar_e_obter_historico_maximas(df_atual):
     """
-    Mantém o maior valor já registrado no dia para tmax, tsm, tsm_anom e thi
-    sem alterar o df_feat exibido no painel.
+    Salva no CSV APENAS dias já encerrados (data < hoje em BRT), garantindo que
+    o dia atual só seja consolidado no dia seguinte com todas as leituras.
+    Preserva sempre a MÁXIMA do dia para todas as variáveis oceânicas e atmosféricas,
+    sem alterar o df_feat exibido em tempo real no painel.
     """
-    df_novo = df_atual.copy()
+    hoje_brt = pd.Timestamp.now(tz="America/Sao_Paulo").normalize().tz_localize(None)
+
+    # Filtra somente dias completamente fechados (ex.: dia 30 só entra no dia 31)
+    df_novo = df_atual[df_atual["data"].dt.normalize() < hoje_brt].copy()
+    if df_novo.empty:
+        return (
+            pd.read_csv(ARQUIVO_MAXIMAS, sep=";", decimal=",")
+            if os.path.exists(ARQUIVO_MAXIMAS)
+            else pd.DataFrame()
+        )
+
     df_novo["data_str"] = df_novo["data"].dt.strftime("%d/%m/%Y")
+
+    # Promove as máximas reais do dia (oceano e atmosfera) para o CSV
+    for col_destino, col_max in [
+        ("tsm", "tsm_max"),
+        ("tsm_anom", "tsm_anom_max"),
+        ("ur", "ur_max"),
+        ("td", "td_max"),
+        ("pressao", "pressao_max"),
+        ("thi", "thi_max"),
+    ]:
+        if col_max in df_novo.columns:
+            df_novo[col_destino] = df_novo[[col_destino, col_max]].max(axis=1)
 
     if os.path.exists(ARQUIVO_MAXIMAS):
         df_salvo = pd.read_csv(ARQUIVO_MAXIMAS, sep=";", decimal=",")
@@ -63,19 +89,31 @@ def atualizar_e_obter_historico_maximas(df_atual):
             df_salvo["data_str"] = df_salvo["data"].astype(str)
         df_unido = pd.concat([df_salvo, df_novo], ignore_index=True)
 
-        # Colunas onde queremos preservar sempre a MÁXIMA do dia
-        cols_max = [c for c in ["tmax", "tsm", "tsm_anom", "thi"] if c in df_unido.columns]
-        # Para as demais colunas, mantém o registro mais recente
-        cols_last = [c for c in df_unido.columns if c not in cols_max and c != "data_str"]
-
-        agg_dict = {c: "max" for c in cols_max}
-        agg_dict.update({c: "last" for c in cols_last})
-
-        df_final = df_unido.groupby("data_str", as_index=False).agg(agg_dict)
+        # Garante que nenhuma data >= hoje entre do arquivo antigo
+        dt_check = pd.to_datetime(df_unido["data_str"], format="%d/%m/%Y", errors="coerce")
+        df_unido = df_unido[dt_check < hoje_brt].copy()
     else:
-        df_final = df_novo
+        df_unido = df_novo
 
-    # Ordena da data mais recente para a mais antiga e salva
+    # Variáveis numéricas para manter sempre a MÁXIMA do dia
+    cols_max = [
+        c for c in [
+            "tmax", "tmed", "ur", "ur_max", "td", "td_max",
+            "pressao", "pressao_max", "tsm", "tsm_max",
+            "tsm_anom", "tsm_anom_max", "thi", "thi_max",
+            "tmax_om", "tmed_om", "ur_om", "ur_om_max",
+            "pressao_om", "pressao_om_max", "td_om", "td_om_max",
+        ] if c in df_unido.columns
+    ]
+    # Demais colunas mantêm o registro mais recente
+    cols_last = [c for c in df_unido.columns if c not in cols_max and c != "data_str"]
+
+    agg_dict = {c: "max" for c in cols_max}
+    agg_dict.update({c: "last" for c in cols_last})
+
+    df_final = df_unido.groupby("data_str", as_index=False).agg(agg_dict)
+
+    # Ordena da data mais recente (ontem) para a mais antiga
     df_final["_dt_ord"] = pd.to_datetime(df_final["data_str"], format="%d/%m/%Y", errors="coerce")
     df_final = df_final.sort_values("_dt_ord", ascending=False).drop(columns=["_dt_ord"])
     df_final["data"] = df_final["data_str"]
@@ -532,7 +570,7 @@ else:
 st.divider()
 
 # ==========================================================
-# SÉRIE RECENTE E EXPORTAÇÃO CSV (PRESERVANDO A MÁXIMA DO DIA)
+# SÉRIE RECENTE E EXPORTAÇÃO CSV (SOMENTE DIAS FECHADOS — MÁXIMAS DO DIA)
 # ==========================================================
 st.subheader("📋 Histórico Recente (Últimos 10 dias)")
 
