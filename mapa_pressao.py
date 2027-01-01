@@ -188,6 +188,15 @@ def _multipolygon_to_path(geom):
     return Path(vertices, codes)
 
 
+def _aplicar_clip(contour_set, clip_patch):
+    """Compatível com Matplotlib antigo (<3.8) e novo (>=3.8)."""
+    if hasattr(contour_set, "collections"):
+        for col in contour_set.collections:
+            col.set_clip_path(clip_patch)
+    else:
+        contour_set.set_clip_path(clip_patch)
+
+
 def gerar_figura_mapa_pressao(df_pressao):
     horario_ref = df_pressao["horario"].iloc[0]
 
@@ -266,8 +275,7 @@ def gerar_figura_mapa_pressao(df_pressao):
         transform=ccrs.PlateCarree(),
         zorder=3,
     )
-    for col in cf_plot.collections:
-        col.set_clip_path(clip_patch)
+    _aplicar_clip(cf_plot, clip_patch)
 
     # Isóbaras (linhas de contorno)
     niveis_lin = np.arange(np.floor(pmin), np.ceil(pmax) + 0.5, 0.5)
@@ -282,8 +290,7 @@ def gerar_figura_mapa_pressao(df_pressao):
         transform=ccrs.PlateCarree(),
         zorder=4,
     )
-    for col in cs_plot.collections:
-        col.set_clip_path(clip_patch)
+    _aplicar_clip(cs_plot, clip_patch)
     ax.clabel(cs_plot, inline=True, fontsize=7.5, fmt="%.1f")
 
     # Contornos dos municípios da RMRJ
