@@ -803,3 +803,4 @@ st.download_button(
     file_name=f"historico_rj4_operacional_60d_{data_tag}.csv",
     mime="text/csv",
 )
+
