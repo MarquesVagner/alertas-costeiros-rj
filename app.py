@@ -14,6 +14,7 @@ coletar_rj4 = coleta_rj4_operacional.coletar_rj4
 coletar_ar_openmeteo = coleta_rj4_operacional.coletar_ar_openmeteo
 carregar_climatologia = coleta_rj4_operacional.carregar_climatologia
 calcular_features_completas = coleta_rj4_operacional.calcular_features_completas
+coletar_serie_horaria_operacional = coleta_rj4_operacional.coletar_serie_horaria_operacional
 
 # Import opcional do mapa de THI (com reload para garantir a versão mais recente)
 try:
@@ -228,7 +229,7 @@ def carregar_dados_operacionais():
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def carregar_series_horarias(dias=7):
-    return coletar_rj4_operacional.coletar_serie_horaria_operacional(dias=dias)
+    return coletar_serie_horaria_operacional(dias=dias)
 
 
 # ==========================================================
