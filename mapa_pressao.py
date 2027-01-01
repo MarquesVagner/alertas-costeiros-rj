@@ -201,4 +201,160 @@ def gerar_figura_mapa_pressao(df_pressao):
     fig = plt.figure(figsize=(10, 7.8), dpi=120)
     ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
 
-    margem_
+    margem_lon = 0.08
+    margem_lat = 0.06
+    ax.set_extent(
+        [minx - margem_lon, maxx + margem_lon, miny - margem_lat, maxy + margem_lat],
+        crs=ccrs.PlateCarree(),
+    )
+
+    # Fundo e feições geográficas
+    ax.add_feature(cf.OCEAN, facecolor="#d6eaf8", zorder=0)
+    ax.add_geometries(
+        shapefile_uf,
+        ccrs.PlateCarree(),
+        facecolor="#eaecee",
+        edgecolor="#95a5a6",
+        linewidth=0.6,
+        zorder=1,
+    )
+    ax.add_geometries(
+        shapefile_rj,
+        ccrs.PlateCarree(),
+        facecolor="#f4f6f7",
+        edgecolor="#7f8c8d",
+        linewidth=0.5,
+        zorder=2,
+    )
+
+    # Grade de interpolação
+    nx, ny = 220, 220
+    grid_lon = np.linspace(minx - margem_lon, maxx + margem_lon, nx)
+    grid_lat = np.linspace(miny - margem_lat, maxy + margem_lat, ny)
+    LON, LAT = np.meshgrid(grid_lon, grid_lat)
+
+    pontos_xy = np.column_stack([df_pressao["lon"].values, df_pressao["lat"].values])
+    valores = df_pressao["pressao_hpa"].values
+
+    rbf = RBFInterpolator(pontos_xy, valores, kernel="thin_plate_spline", smoothing=0.01)
+    grade_pts = np.column_stack([LON.ravel(), LAT.ravel()])
+    Z = rbf(grade_pts).reshape(LON.shape)
+    Z = gaussian_filter(Z, sigma=1.2)
+
+    # Limites da escala de cores
+    pmin = np.floor(np.min(valores) * 2) / 2 - 0.5
+    pmax = np.ceil(np.max(valores) * 2) / 2 + 0.5
+    if pmax - pmin < 2.0:
+        meio = (pmax + pmin) / 2.0
+        pmin, pmax = meio - 1.0, meio + 1.0
+    niveis = np.linspace(pmin, pmax, 25)
+
+    # Recorte (clip) no contorno da RMRJ
+    clip_path = _multipolygon_to_path(uniao_rmrj)
+    clip_patch = mpatches.PathPatch(
+        clip_path, transform=ax.transData, facecolor="none", edgecolor="none"
+    )
+    ax.add_patch(clip_patch)
+
+    cf_plot = ax.contourf(
+        LON,
+        LAT,
+        Z,
+        levels=niveis,
+        cmap="RdYlBu_r",
+        extend="both",
+        transform=ccrs.PlateCarree(),
+        zorder=3,
+    )
+    for col in cf_plot.collections:
+        col.set_clip_path(clip_patch)
+
+    # Isóbaras (linhas de contorno)
+    niveis_lin = np.arange(np.floor(pmin), np.ceil(pmax) + 0.5, 0.5)
+    cs_plot = ax.contour(
+        LON,
+        LAT,
+        Z,
+        levels=niveis_lin,
+        colors="#2c3e50",
+        linewidths=0.7,
+        alpha=0.65,
+        transform=ccrs.PlateCarree(),
+        zorder=4,
+    )
+    for col in cs_plot.collections:
+        col.set_clip_path(clip_patch)
+    ax.clabel(cs_plot, inline=True, fontsize=7.5, fmt="%.1f")
+
+    # Contornos dos municípios da RMRJ
+    ax.add_geometries(
+        geoms_rmrj,
+        ccrs.PlateCarree(),
+        facecolor="none",
+        edgecolor="#2c3e50",
+        linewidth=0.7,
+        zorder=5,
+    )
+    ax.add_geometries(
+        [uniao_rmrj],
+        ccrs.PlateCarree(),
+        facecolor="none",
+        edgecolor="black",
+        linewidth=1.4,
+        zorder=6,
+    )
+
+    # Pontos e rótulos
+    for _, row in df_pressao.iterrows():
+        nome = row["nome"]
+        lon = row["lon"]
+        lat = row["lat"]
+        val = row["pressao_hpa"]
+        dx, dy = OFFSETS_LABEL.get(nome, (0.02, 0.02))
+
+        ax.scatter(
+            lon,
+            lat,
+            c="black",
+            s=18,
+            edgecolor="white",
+            linewidth=0.6,
+            transform=ccrs.PlateCarree(),
+            zorder=7,
+        )
+        ax.text(
+            lon + dx,
+            lat + dy,
+            f"{nome}\n{val:.1f} hPa",
+            fontsize=7.2,
+            fontweight="bold",
+            ha="center",
+            va="center",
+            color="#111111",
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor="#bdc3c7", alpha=0.82),
+            transform=ccrs.PlateCarree(),
+            zorder=8,
+        )
+
+    # Grade de coordenadas
+    gl = ax.gridlines(draw_labels=True, linewidth=0.4, color="gray", alpha=0.45, linestyle="--")
+    gl.top_labels = False
+    gl.right_labels = False
+
+    # Barra de cores
+    cbar = fig.colorbar(cf_plot, ax=ax, orientation="vertical", fraction=0.036, pad=0.03)
+    cbar.set_label("Pressão Atmosférica à Superfície (hPa)", fontsize=10, fontweight="bold")
+
+    # Rosa dos ventos e barra de escala
+    _plot_windrose(ax, size=0.055, position=(0.91, 0.24))
+    _add_scale_bar(ax, length_km=20, location=(0.88, 0.07))
+
+    ax.set_title(
+        f"Pressão Atmosférica à Superfície — RMRJ\nReferência: {horario_ref} (BRT)",
+        fontsize=12.5,
+        fontweight="bold",
+        pad=12,
+    )
+
+    fig.tight_layout()
+    return fig
