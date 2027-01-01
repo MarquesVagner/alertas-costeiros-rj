@@ -171,21 +171,41 @@ def formatar_rotulo_dia(dia_evento):
         return f"D+{dia_evento}"
 
 
-def calcular_serie_eventos(df):
+def calcular_serie_eventos(df, dias_para_desarmar=2):
     """
-    Calcula o dia sequencial do pulso começando em D0 no primeiro dia
-    em que tsm > tsm_clim. Quando tsm <= tsm_clim, o pulso é encerrado (-1).
+    Calcula o dia sequencial do pulso começando em D0 no primeiro dia em que
+    a TSM máxima diária > tsm_clim.
+    O pulso só é encerrado (-1) se a TSM máxima diária ficar <= tsm_clim por
+    `dias_para_desarmar` (2) dias consecutivos ou mais.
     """
     df_out = df.copy().sort_values("data").reset_index(drop=True)
-    ativos = (df_out["tsm"] > df_out["tsm_clim"]).fillna(False).values
+    tsm_ref = (
+        df_out["tsm_max"].fillna(df_out["tsm"])
+        if "tsm_max" in df_out.columns
+        else df_out["tsm"]
+    )
+    acima = (tsm_ref > df_out["tsm_clim"]).fillna(False).values
 
     dias_evento = []
     contador = -1
-    for flag in ativos:
+    dias_abaixo = 0
+
+    for flag in acima:
         if flag:
+            dias_abaixo = 0
             contador = 0 if contador < 0 else contador + 1
         else:
-            contador = -1
+            if contador >= 0:
+                dias_abaixo += 1
+                if dias_abaixo >= dias_para_desarmar:
+                    contador = -1
+                    dias_abaixo = 0
+                else:
+                    # 1º dia <= climatologia: mantém o pulso armado
+                    contador += 1
+            else:
+                contador = -1
+                dias_abaixo = 0
         dias_evento.append(contador)
 
     df_out["dia_evento"] = dias_evento
@@ -209,40 +229,55 @@ def carregar_dados_operacionais():
 # ==========================================================
 # FUNÇÃO PARA REGISTRAR TODOS OS PULSOS (ÚLTIMOS 60 DIAS)
 # ==========================================================
-def extrair_tabela_pulsos(df, dias=60):
+def extrair_tabela_pulsos(df, dias=60, dias_para_desarmar=2):
     """
-    Identifica todos os pulsos de anomalia positiva (tsm > tsm_clim)
-    dentro dos últimos `dias` dias, com início em D0. Quando a TSM
-    observada retornar a valor igual ou menor que a climatologia
-    (tsm <= tsm_clim), o pulso é encerrado e permanece registrado na tabela.
+    Identifica todos os pulsos de anomalia positiva (tsm_max > tsm_clim)
+    nos últimos `dias` dias, com início em D0.
+    O pulso só é encerrado quando tsm_max <= tsm_clim por
+    `dias_para_desarmar` (2) dias consecutivos ou mais.
     """
     data_limite = df["data"].max() - pd.Timedelta(days=dias)
     df_janela = df[df["data"] >= data_limite].copy().reset_index(drop=True)
 
-    ativo_series = (df_janela["tsm"] > df_janela["tsm_clim"]).fillna(False).values
+    tsm_ref = (
+        df_janela["tsm_max"].fillna(df_janela["tsm"])
+        if "tsm_max" in df_janela.columns
+        else df_janela["tsm"]
+    )
+    acima_series = (tsm_ref > df_janela["tsm_clim"]).fillna(False).values
+
     pulsos = []
     em_pulso = False
     inicio_idx = None
+    dias_abaixo = 0
 
-    for i, flag in enumerate(ativo_series):
-        if flag and not em_pulso:
-            em_pulso = True
-            inicio_idx = i
-        elif not flag and em_pulso:
-            sub = df_janela.iloc[inicio_idx:i]
-            ultimo_d = len(sub) - 1  # D0 = primeiro dia, D+(n-1) = último dia
-            pulsos.append({
-                "Início (D0)": sub["data"].iloc[0].strftime("%d/%m/%Y"),
-                "Fim": sub["data"].iloc[-1].strftime("%d/%m/%Y"),
-                "Duração (dias)": len(sub),
-                "Último Dia (D+)": formatar_rotulo_dia(ultimo_d),
-                "Janela Atingida": classificar_janela_tese(ultimo_d),
-                "Anomalia Máx. (°C)": float(sub["tsm_anom"].max()),
-                "Média 6d Máx. (°C)": float(sub["tsm_anom_lag6_mean"].max()),
-                "Status": "Encerrado",
-            })
-            em_pulso = False
-            inicio_idx = None
+    for i, flag in enumerate(acima_series):
+        if flag:
+            dias_abaixo = 0
+            if not em_pulso:
+                em_pulso = True
+                inicio_idx = i
+        else:
+            if em_pulso:
+                dias_abaixo += 1
+                if dias_abaixo >= dias_para_desarmar:
+                    # Encerra no último dia antes da sequência de dias frios
+                    fim_idx = i - dias_para_desarmar + 1
+                    sub = df_janela.iloc[inicio_idx:fim_idx]
+                    ultimo_d = len(sub) - 1
+                    pulsos.append({
+                        "Início (D0)": sub["data"].iloc[0].strftime("%d/%m/%Y"),
+                        "Fim": sub["data"].iloc[-1].strftime("%d/%m/%Y"),
+                        "Duração (dias)": len(sub),
+                        "Último Dia (D+)": formatar_rotulo_dia(ultimo_d),
+                        "Janela Atingida": classificar_janela_tese(ultimo_d),
+                        "Anomalia Máx. (°C)": float(sub["tsm_anom"].max()),
+                        "Média 6d Máx. (°C)": float(sub["tsm_anom_lag6_mean"].max()),
+                        "Status": "Encerrado",
+                    })
+                    em_pulso = False
+                    inicio_idx = None
+                    dias_abaixo = 0
 
     if em_pulso and inicio_idx is not None:
         sub = df_janela.iloc[inicio_idx:]
@@ -318,7 +353,7 @@ st.caption("Boia SiMCosta RJ-4 (TSM *in situ*) + Open-Meteo (Atmosfera) — Base
 # ==========================================================
 # STATUS DO ALARME OCEÂNICO (DISPARO EM D0: TSM > CLIMATOLOGIA)
 # ==========================================================
-alarme_ativo = tsm_atual > tsm_clim
+alarme_ativo = dia_evento_atual >= 0
 df_pulsos = extrair_tabela_pulsos(df_feat, dias=60)
 
 st.subheader(f"🚨 Status do Alarme Oceânico (Boia SiMCosta RJ-4) — Referência: {data_ref}")
@@ -331,7 +366,7 @@ if alarme_ativo:
         f"- **Dia / Janela operacional:** **{dia_rotulo_atual}** — **{janela_atual}**\n"
         f"- **TSM / Climatologia hoje:** {tsm_atual:.2f} °C vs. {tsm_clim:.2f} °C ({tsm_anom:+.2f} °C)\n"
         f"- **Anomalia média (6d):** {anom_6d:+.2f} °C\n"
-        f"- *O pulso inicia em **D0** (primeiro dia com TSM > climatologia) e é encerrado automaticamente quando a TSM observada retornar a valor igual ou menor que a climatologia (≤ {tsm_clim:.2f} °C).*"
+        f"- *O pulso inicia em **D0** (primeiro dia com TSM máx. > climatologia) e só é encerrado quando a TSM máxima diária permanecer igual ou menor que a climatologia (≤ {tsm_clim:.2f} °C) por **2 dias consecutivos ou mais**.*"
     )
 else:
     st.success(
