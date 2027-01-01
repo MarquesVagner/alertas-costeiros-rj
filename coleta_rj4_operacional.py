@@ -198,6 +198,95 @@ def calcular_features_completas(df_rj4, df_ar, clim_tsm_diaria):
     return df
 
 # ==========================================================
+# 4B. SÉRIE HORÁRIA PARA OS GRÁFICOS (TSM RJ-4 + THI OPEN-METEO)
+# ==========================================================
+def coletar_serie_horaria_operacional(dias=7):
+    """
+    Coleta séries hora a hora (fuso America/Sao_Paulo) para os gráficos:
+    - df_tsm_h: anomalia horária de TSM da boia SiMCosta RJ-4
+    - df_thi_h: THI horário calculado via Open-Meteo (mesma fórmula da tese)
+    """
+    agora_utc = datetime.now(timezone.utc)
+    time2 = int(agora_utc.timestamp())
+    time1 = int((agora_utc - timedelta(days=dias)).timestamp())
+
+    # 1) Boia SiMCosta RJ-4 (TSM a cada 30 min -> agregada por hora)
+    url_boia = f"{BASE_URL}/api/intrans_data"
+    query = {
+        "boiaID": BOIA_ID,
+        "type": "json",
+        "time1": time1,
+        "time2": time2,
+        "params": "Avg_W_Tmp1,Avg_W_Tmp2",
+    }
+    resp = requests.get(url_boia, headers=HEADERS, params=query, timeout=30)
+    resp.raise_for_status()
+    dados = resp.json()
+
+    if dados:
+        df = pd.DataFrame(dados)
+        df["dt_utc"] = pd.to_datetime(df["timestamp"], utc=True, errors="coerce")
+        df["data_hora"] = (
+            df["dt_utc"]
+            .dt.tz_convert("America/Sao_Paulo")
+            .dt.floor("h")
+            .dt.tz_localize(None)
+        )
+        for col in ["Avg_W_Tmp1", "Avg_W_Tmp2"]:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+
+        df["tsm"] = (
+            df["Avg_W_Tmp1"].combine_first(df["Avg_W_Tmp2"])
+            if "Avg_W_Tmp2" in df.columns
+            else df["Avg_W_Tmp1"]
+        )
+        df.loc[(df["tsm"] < 14.0) | (df["tsm"] > 30.0), "tsm"] = np.nan
+        df = df.dropna(subset=["tsm"])
+
+        df_tsm_h = (
+            df.groupby("data_hora", as_index=False)["tsm"]
+            .mean()
+            .sort_values("data_hora")
+            .reset_index(drop=True)
+        )
+        clim_dict = carregar_climatologia()
+        df_tsm_h["doy"] = df_tsm_h["data_hora"].dt.day_of_year
+        df_tsm_h["tsm_clim"] = df_tsm_h["doy"].map(clim_dict)
+        df_tsm_h["tsm_anom"] = df_tsm_h["tsm"] - df_tsm_h["tsm_clim"]
+    else:
+        df_tsm_h = pd.DataFrame(columns=["data_hora", "tsm", "tsm_clim", "tsm_anom"])
+
+    # 2) Open-Meteo (THI hora a hora até a hora atual em BRT)
+    url_om = (
+        "https://api.open-meteo.com/v1/forecast"
+        "?latitude=-22.86&longitude=-43.41"
+        "&hourly=temperature_2m,relative_humidity_2m"
+        f"&past_days={dias}&forecast_days=1"
+        "&timezone=America%2FSao_Paulo"
+    )
+    resp_om = requests.get(url_om, timeout=20)
+    resp_om.raise_for_status()
+    dados_om = resp_om.json()["hourly"]
+
+    df_thi_h = pd.DataFrame({
+        "data_hora": pd.to_datetime(dados_om["time"]),
+        "temp": pd.to_numeric(dados_om["temperature_2m"], errors="coerce"),
+        "ur": pd.to_numeric(dados_om["relative_humidity_2m"], errors="coerce"),
+    })
+
+    agora_brt = pd.Timestamp.now(tz="America/Sao_Paulo").tz_localize(None)
+    df_thi_h = df_thi_h[df_thi_h["data_hora"] <= agora_brt].copy().reset_index(drop=True)
+
+    a, b = 17.27, 237.7
+    ur_safe = df_thi_h["ur"].clip(1, 100)
+    gamma = np.log(ur_safe / 100.0) + (a * df_thi_h["temp"]) / (b + df_thi_h["temp"])
+    df_thi_h["td"] = (b * gamma) / (a - gamma)
+    df_thi_h["thi"] = df_thi_h["temp"] + 0.36 * df_thi_h["td"] + 41.5
+
+    return df_tsm_h, df_thi_h
+
+# ==========================================================
 # 5. EXECUÇÃO LOCAL DE TESTE
 # ==========================================================
 if __name__ == "__main__":
