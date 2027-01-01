@@ -54,6 +54,28 @@ INDICES_RMRJ = [
     67, 8, 24, 26, 28, 34, 38, 46, 47, 49, 50, 60, 72, 74, 81, 42, 84, 29, 40
 ]
 
+# Cache em memória para não reler shapefiles a cada atualização
+_CACHE_SHAPES = {}
+
+
+def _carregar_geometrias():
+    if "pronto" not in _CACHE_SHAPES:
+        caminho_uf = os.path.join(PASTA_PROJETO, "BR_UF_2021.shp")
+        caminho_rj = os.path.join(PASTA_PROJETO, "RJ_Municipios_2021.shp")
+        shapefile_uf = list(shpreader.Reader(caminho_uf).geometries())
+        shapefile_rj = list(shpreader.Reader(caminho_rj).geometries())
+        geoms_rmrj = [shapefile_rj[i] for i in INDICES_RMRJ]
+        uniao_rmrj = unary_union(geoms_rmrj)
+        _CACHE_SHAPES.update({
+            "pronto": True,
+            "uf": shapefile_uf,
+            "rj": shapefile_rj,
+            "geoms_rmrj": geoms_rmrj,
+            "uniao_rmrj": uniao_rmrj,
+            "bounds": uniao_rmrj.bounds,
+        })
+    return _CACHE_SHAPES
+
 
 def coletar_pressao_rmrj():
     """Coleta a pressão à superfície atual (tempo real) para o mapa automático."""
@@ -169,17 +191,14 @@ def _multipolygon_to_path(geom):
 def gerar_figura_mapa_pressao(df_pressao):
     horario_ref = df_pressao["horario"].iloc[0]
 
-    caminho_uf = os.path.join(PASTA_PROJETO, "BR_UF_2021.shp")
-    caminho_rj = os.path.join(PASTA_PROJETO, "RJ_Municipios_2021.shp")
+    shapes = _carregar_geometrias()
+    shapefile_uf = shapes["uf"]
+    shapefile_rj = shapes["rj"]
+    geoms_rmrj = shapes["geoms_rmrj"]
+    uniao_rmrj = shapes["uniao_rmrj"]
+    minx, miny, maxx, maxy = shapes["bounds"]
 
-    shapefile_uf = list(shpreader.Reader(caminho_uf).geometries())
-    shapefile_rj = list(shpreader.Reader(caminho_rj).geometries())
-
-    geoms_rmrj = [shapefile_rj[i] for i in INDICES_RMRJ]
-    uniao_rmrj = unary_union(geoms_rmrj)
-    minx, miny, maxx, maxy = uniao_rmrj.bounds
-
-    fig = plt.figure(figsize=(11, 8.5))
+    fig = plt.figure(figsize=(10, 7.8), dpi=120)
     ax = fig.add_subplot(1, 1, 1, projection=ccrs.PlateCarree())
 
     margem_x = (maxx - minx) * 0.08
@@ -190,8 +209,8 @@ def gerar_figura_mapa_pressao(df_pressao):
     ax.add_geometries(shapefile_uf, ccrs.PlateCarree(), edgecolor='black', facecolor='#e6e6e6', linewidth=0.4, zorder=1)
     ax.add_geometries(shapefile_rj, ccrs.PlateCarree(), edgecolor='#555555', facecolor='#f2f2f2', linewidth=0.35, zorder=2)
 
-    # Interpolação suavizada (RBF + Gaussiano)
-    grid_lon, grid_lat = np.mgrid[minx:maxx:250j, miny:maxy:250j]
+    # Interpolação suavizada e leve (120x120 em vez de 250x250)
+    grid_lon, grid_lat = np.mgrid[minx:maxx:120j, miny:maxy:120j]
     pontos_grade = np.column_stack([grid_lon.ravel(), grid_lat.ravel()])
 
     rbf = RBFInterpolator(
@@ -201,7 +220,7 @@ def gerar_figura_mapa_pressao(df_pressao):
         smoothing=0.05,
     )
     grid_p = rbf(pontos_grade).reshape(grid_lon.shape)
-    grid_p = gaussian_filter(grid_p, sigma=2.0)
+    grid_p = gaussian_filter(grid_p, sigma=1.6)
 
     p_min = np.floor(df_pressao["pressao_hpa"].min() * 2) / 2 - 1.0
     p_max = np.ceil(df_pressao["pressao_hpa"].max() * 2) / 2 + 1.0
