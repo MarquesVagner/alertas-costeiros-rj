@@ -280,7 +280,7 @@ def gerar_figura_mapa_thi(df_thi, limiar_thi=83.0):
     ax.add_geometries(geoms_rmrj, ccrs.PlateCarree(), edgecolor='black', facecolor='none', linewidth=0.8, zorder=5)
 
     # Barra de cores: muda de 1 em 1, ticks de 1 em 1, rótulos de 5 em 5
-    cbar = plt.colorbar(
+    cbar = fig.colorbar(
         cs, ax=ax,
         orientation='vertical',
         pad=0.03,
@@ -335,8 +335,10 @@ def gerar_figura_mapa_thi(df_thi, limiar_thi=83.0):
     _plot_windrose(ax)
     _add_scale_bar(ax)
 
-    plt.title(f'Mapa Espacial de THI — Região Metropolitana do RJ\nAtualização Open-Meteo: {horario_ref}',
-              fontsize=14, fontweight='bold', pad=12)
+    ax.set_title(
+        f'Mapa Espacial de THI — Região Metropolitana do RJ\nAtualização Open-Meteo: {horario_ref}',
+        fontsize=14, fontweight='bold', pad=12,
+    )
 
     fig.tight_layout()
     return fig
