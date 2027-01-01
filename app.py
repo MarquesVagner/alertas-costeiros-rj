@@ -215,7 +215,7 @@ def calcular_serie_eventos(df, dias_para_desarmar=2):
 
 
 # ==========================================================
-# CACHE DE COLETA (30 MINUTOS) — ÚLTIMOS 60 DIAS
+# CACHE DE COLETA (30 MINUTOS) — ÚLTIMOS 60 DIAS + HORÁRIA (7 DIAS)
 # ==========================================================
 @st.cache_data(ttl=1800, show_spinner=False)
 def carregar_dados_operacionais():
@@ -224,6 +224,11 @@ def carregar_dados_operacionais():
     clim_dict = carregar_climatologia()
     df_feat = calcular_features_completas(df_rj4, df_ar, clim_tsm_diaria=clim_dict)
     return df_feat
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def carregar_series_horarias(dias=7):
+    return coletar_rj4_operacional.coletar_serie_horaria_operacional(dias=dias)
 
 
 # ==========================================================
@@ -488,41 +493,43 @@ plt.close(fig_ev)
 st.divider()
 
 # ==========================================================
-# GRÁFICOS: ANOMALIA DE TSM E THI (ÚLTIMOS 60 DIAS)
+# GRÁFICOS: ANOMALIA DE TSM E THI (HORA A HORA — ÚLTIMOS 7 DIAS)
 # ==========================================================
-st.subheader("📈 Evolução da Anomalia de TSM e THI (Últimos 60 dias)")
+st.subheader("📈 Evolução da Anomalia de TSM e THI (Hora a Hora — Últimos 7 dias)")
 
+df_tsm_h, df_thi_h = carregar_series_horarias(dias=7)
 col_g1, col_g2 = st.columns(2)
 
 with col_g1:
     fig_anom, ax1 = plt.subplots(figsize=(8, 4))
     ax1.bar(
-        df_feat["data"],
-        df_feat["tsm_anom"],
-        color=["#d62728" if v > 0 else "#1f77b4" for v in df_feat["tsm_anom"]],
-        alpha=0.45,
-        label="Anomalia diária (°C)",
+        df_tsm_h["data_hora"],
+        df_tsm_h["tsm_anom"],
+        width=0.03,
+        color=["#d62728" if v > 0 else "#1f77b4" for v in df_tsm_h["tsm_anom"]],
+        alpha=0.55,
+        label="Anomalia horária (°C)",
     )
     ax1.plot(
-        df_feat["data"],
-        df_feat["tsm_anom_lag6_mean"],
+        df_tsm_h["data_hora"],
+        df_tsm_h["tsm_anom"].rolling(6, min_periods=1).mean(),
         color="#ff7f0e",
-        linewidth=2.2,
-        label="Média móvel 6d (°C)",
+        linewidth=2.0,
+        label="Média móvel 6h (°C)",
     )
     ax1.axhline(0, color="black", linewidth=1, linestyle="--")
-    ax1.set_title("Anomalia de TSM — Boia RJ-4")
+    ax1.set_title("Anomalia de TSM Horária — Boia RJ-4")
     ax1.set_ylabel("°C")
     ax1.grid(True, alpha=0.25)
     ax1.legend(loc="upper left", fontsize=8)
-    ax1.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+    ax1.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m %Hh"))
     fig_anom.autofmt_xdate()
     fig_anom.tight_layout()
     st.pyplot(fig_anom, width="stretch")
     st.download_button(
-        label="📥 Baixar Gráfico — Anomalia de TSM (PNG)",
+        label="📥 Baixar Gráfico — Anomalia de TSM Horária (PNG)",
         data=fig_para_png_bytes(fig_anom),
-        file_name=f"grafico_anomalia_tsm_rj4_{data_tag}.png",
+        file_name=f"grafico_anomalia_tsm_horaria_rj4_{data_tag}.png",
         mime="image/png",
     )
     plt.close(fig_anom)
@@ -530,35 +537,33 @@ with col_g1:
 with col_g2:
     fig_thi, ax2 = plt.subplots(figsize=(8, 4))
     ax2.plot(
-        df_feat["data"],
-        df_feat["thi"],
+        df_thi_h["data_hora"],
+        df_thi_h["thi"],
         color="#9467bd",
-        linewidth=2.2,
-        marker="o",
-        markersize=3.5,
-        label="THI diário",
+        linewidth=1.8,
+        label="THI horário",
     )
     ax2.axhline(83.0, color="#d62728", linewidth=1.4, linestyle="--", label="Limiar crítico (83.00)")
     ax2.fill_between(
-        df_feat["data"],
-        df_feat["thi"],
+        df_thi_h["data_hora"],
+        df_thi_h["thi"],
         83.0,
-        where=(df_feat["thi"] >= 83.0),
+        where=(df_thi_h["thi"] >= 83.0),
         color="#d62728",
         alpha=0.18,
     )
-    ax2.set_title("Índice de Desconforto Térmico (THI)")
+    ax2.set_title("Índice de Desconforto Térmico Horário (THI)")
     ax2.set_ylabel("THI")
     ax2.grid(True, alpha=0.25)
     ax2.legend(loc="upper left", fontsize=8)
-    ax2.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m"))
+    ax2.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m %Hh"))
     fig_thi.autofmt_xdate()
     fig_thi.tight_layout()
     st.pyplot(fig_thi, width="stretch")
     st.download_button(
-        label="📥 Baixar Gráfico — THI (PNG)",
+        label="📥 Baixar Gráfico — THI Horário (PNG)",
         data=fig_para_png_bytes(fig_thi),
-        file_name=f"grafico_thi_rj4_{data_tag}.png",
+        file_name=f"grafico_thi_horario_rj4_{data_tag}.png",
         mime="image/png",
     )
     plt.close(fig_thi)
